@@ -1122,6 +1122,85 @@ def test_notebook_hold_does_not_hide_changes_from_other_clients(comm):
     assert client.roots[0].data == {'x': [1, 4]}
 
 
+@pytest.mark.parametrize('held', [False, True])
+@pytest.mark.parametrize('patch', [False, True])
+def test_client_keeps_rows_it_changed_after_the_server_replaced_data(held, patch):
+    source, doc, client = _document_and_client({'x': [1]})
+    setter, events = object(), []
+    doc.on_change(events.append)
+    with hold(doc) if held else nullcontext():
+        source.data = {'x': [10, 20]}
+        if patch:
+            source.data._patch(doc, source, {'x': [(0, 30)]}, setter)
+        else:
+            source.data._stream(doc, source, {'x': [30]}, None, setter)
+        source.stream({'x': [40]})
+    _assert_synced(source, client, [[event for event in events if event.setter is not setter]])
+
+
+@pytest.mark.parametrize('partial', [False, True])
+def test_rows_streamed_by_an_earlier_held_callback_are_kept(partial):
+    source, doc, client = _document_and_client({'x': [1], 'y': [1]})
+    events = []
+    doc.on_change(events.append)
+    source.on_change('name', lambda attr, old, new: source.stream({'x': [9], 'y': [9]}))
+    doc.hold('collect')
+    source.name = 'a'
+    if partial:
+        source.data['x'] = [5]
+    else:
+        source.data = {'x': [5], 'y': [5]}
+    doc.unhold()
+    _assert_synced(source, client, [events])
+
+
+def test_rows_dispatched_before_held_data_are_kept(monkeypatch):
+    source, doc, client = _document_and_client({'x': [1]})
+    events = []
+    doc.on_change(events.append)
+    doc._session_context = lambda: SimpleNamespace(session=None)
+    monkeypatch.setattr(_state, '_unblocked', lambda self, doc: True)
+    with hold(doc):
+        source.data = {'x': [10]}
+        with document_module.immediate_dispatch(doc):
+            source.stream({'x': [9]})
+        assert len(events) == 1
+        source.stream({'x': [11]})
+    _assert_synced(source, client, [events])
+
+
+def test_replacing_data_in_a_callback_does_not_return_rows_to_their_client():
+    source, doc, client = _document_and_client({'x': [1]})
+    setter, connection, events = object(), object(), []
+    doc.on_change(events.append)
+
+    def replace(attr, old, new):
+        if new['x'][-1] == 3:
+            source.data['x'] = [7, 8]
+
+    source.on_change('data', replace)
+    with hold(doc):
+        source.data._stream(doc, source, {'x': [3]}, None, setter)
+        doc.callbacks._held_events[-1]._panel_patch_connection = connection
+    for event in events:
+        if event.setter is setter:
+            assert event._panel_patch_connection is connection
+
+
+def test_later_replacement_is_not_combined_ahead_of_streamed_rows():
+    source, doc, client = _document_and_client({'x': [1]})
+    events = []
+    doc.on_change(events.append)
+    with hold(doc):
+        source.set_from_json('data', {'x': [2]})
+        source.data.pop('x')
+        source.data = {'x': [10]}
+        source.data.update(x=[11])
+        source.stream({'x': [20]})
+        source.data.update(x=[99])
+    _assert_synced(source, client, [events])
+
+
 @pytest.mark.parametrize('column', [list, lambda rows: np.array([*rows, None], dtype=object)[:-1]])
 def test_patching_an_array_inside_a_column_after_replacing_data(column):
     source, doc, client = _document_and_client({'x': [np.zeros((1, 2))]})

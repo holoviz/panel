@@ -41,7 +41,7 @@ from ..util import cancel_task
 from .loading import _loading_css_classes
 from .model import (  # noqa: F401 API import
     data_change_callbacks, diff, keeps_data, monkeypatch_events,
-    notebook_patch, queue_data_change,
+    notebook_patch, queue_data_change, resend_client_data,
 )
 from .state import _ViewRegistry, set_curdoc, state
 
@@ -200,6 +200,9 @@ def _combine_events(events: Iterable[DocumentChangedEvent]) -> list[DocumentChan
             # Rows were added in between, the later change has to follow them
             index[key] = len(combined)
             combined.append(event)
+            continue
+        if keeps_data(event):
+            combined[position] = event
             continue
         if isinstance(event, ModelChangedEvent):
             first.new = event.new  # type: ignore[attr-defined]
@@ -1128,6 +1131,19 @@ def _apply_scheduled_updates(doc: Document) -> None:
         for error in errors:
             state._handle_exception(error)
 
+def held_events(doc: Document | None) -> list[DocumentChangedEvent]:
+    """The held events that a change made now is added to, if it is held."""
+    if doc is None:
+        return []
+    threaded = doc in _IN_THREADED_HOLD.get()
+    if not (doc.callbacks._hold or threaded):
+        return []
+    entry = _document_hold(doc)
+    with entry.lock:
+        if threaded and entry.suspended is not None:
+            return list(entry.suspended)
+        return list(doc.callbacks._held_events)
+
 def schedule_write_events(
     doc: Document,
     connections: Iterable[ServerConnection],
@@ -1139,6 +1155,8 @@ def schedule_write_events(
     thread. The events are serialized by ``_dispatch_msgs`` when they
     are actually written.
     """
+    for event in events:
+        queue_data_change(event, sent=True)
     with _WRITE_LOCK:
         batches = _WRITE_EVENTS.get(doc)
         if batches is None:
@@ -1647,6 +1665,7 @@ def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEven
     doc = self._document()
     if doc is None:
         return
+    event = resend_client_data(event)
     queue_data_change(event)
     if self._hold or doc in _IN_THREADED_HOLD.get():
         entry = _document_hold(doc)
@@ -1680,6 +1699,7 @@ def _invoke_change_callbacks(doc: Document, event: DocumentChangedEvent) -> None
         with data_change_callbacks(event) as changes:
             invoke_with_curdoc(doc, event.callback_invoker)
         event, = changes
+    queue_data_change(event, sent=True)
 
     def invoke_callbacks() -> None:
         for cb in doc.callbacks.change_callbacks():
