@@ -326,7 +326,13 @@ class SizingModeMixin:
             if 'max_width' in properties:
                 op_widths.append(properties['max_width'])
             properties['min_width'] = min(op_widths)
-        if (sizing_mode.endswith(("_height", "_both")) and
+        scroll = getattr(self, 'scroll', False)
+        scroll_y = (
+            self._direction != 'horizontal' if scroll is True else
+            scroll in ('both-auto', 'y-auto', 'both', 'y')
+        )
+        # Reserving the height of the children would leave nothing to scroll
+        if (sizing_mode.endswith(("_height", "_both")) and not scroll_y and
             heights and getattr(self, 'min_height', None) is None):
             height_op = max if self._direction in ('horizontal', None) else sum
             min_height = height_op(heights)
