@@ -914,6 +914,9 @@ class _EditableContinuousSlider(CompositeWidget):
         Whether to show the widget value.""")
 
     _composite_type: t.ClassVar[type[ListLike] | type[NamedListLike]] = Column
+
+    _js_sources: t.ClassVar[Mapping[str, str]] = {'value': '_slider'}
+
     _slider_widget: t.ClassVar[type[WidgetBase]]
     _input_widget: t.ClassVar[type[WidgetBase]]
     __abstract = True
@@ -1177,6 +1180,8 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
         Whether to show the widget value.""")
 
     _composite_type: t.ClassVar[type[ListLike] | type[NamedListLike]] = Column
+
+    _js_sources: t.ClassVar[Mapping[str, str]] = {'value': '_slider'}
 
     def __init__(self, **params):
         self._syncing = False

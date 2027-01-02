@@ -312,6 +312,8 @@ class CompositeWidget(Widget):
 
     _auto_sync_value_throttled: t.ClassVar[bool] = False
 
+    _js_sources: t.ClassVar[Mapping[str, str]] = {}
+
     __abstract = True
 
     def __init__(self, **params):
