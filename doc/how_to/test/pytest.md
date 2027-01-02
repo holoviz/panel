@@ -114,7 +114,7 @@ from app import App
 
 @pytest.fixture
 def app():
-    return App(sleep_delay=0.001, load_delay=0.001)
+    return App(run_delay=0.001, load_delay=0.001)
 
 def test_constructor(app):
     """Tests default values of App"""
@@ -142,6 +142,10 @@ def test_run_twice(app):
 ```
 
 :::
+
+The `app` fixture creates the `App` with tiny `run_delay` and `load_delay` values so the tests run fast. The keyword arguments must match the parameters declared on the `App` class; an unknown name raises a `TypeError`.
+
+Notice that the tests never click a button in a browser. `app.param.trigger('run')` triggers the `run` event exactly like clicking the *Run* button does, so you can test the logic of the app in plain Python. To test the app in a real browser see [Test UI rendering](uitests).
 
 Let's run `pytest test_app.py`:
 
@@ -216,3 +220,8 @@ Legend:
 Notice how we used the `benchmark` *fixture* of [pytest-benchmark](https://pytest-benchmark.readthedocs.io/en/latest/) to test the performance of the `run` event.
 
 ## Related Resources
+
+- [Smoke test apps](smoke) to check that app scripts run and render without errors.
+- [Test UI rendering](uitests) with Pytest and Playwright.
+- [Test operating capacity](loadtests) by simulating many users.
+- [Test the Todo app](../../tutorials/intermediate/test_todo) tutorial.
