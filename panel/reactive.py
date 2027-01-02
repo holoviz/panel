@@ -35,7 +35,7 @@ import param
 from bokeh.core.property.descriptors import UnsetValueError
 from bokeh.model import DataModel
 from bokeh.model.util import visit_value_and_its_immediate_references
-from bokeh.models import ColumnDataSource, ImportedStyleSheet, InlineStyleSheet
+from bokeh.models import ColumnDataSource, ImportedStyleSheet
 from packaging.version import Version
 from param.parameterized import (
     ParameterizedMetaclass, Watcher, _syncing, iscoroutinefunction,
@@ -47,9 +47,9 @@ from .io.loading import loading_css
 from .io.notebook import push, replace_inline_css
 from .io.resource_spec import lazy_load_available, resource_spec
 from .io.resources import (
-    CDN_DIST, get_dist_path, imported_stylesheet, patch_stylesheet,
-    process_raw_css, resolve_stylesheet, shared_inline_stylesheet,
-    stylesheet_scope, stylesheet_url,
+    CDN_DIST, get_dist_path, imported_stylesheet, loading_stylesheet,
+    patch_stylesheet, process_raw_css, resolve_stylesheet, stylesheet_scope,
+    stylesheet_url,
 )
 from .io.state import set_curdoc, state
 from .models.reactive_html import (
@@ -140,6 +140,11 @@ def _repeat_slice_scalars(patch: Patches, data: Mapping[str, t.Any]) -> Patches:
     }
 
 
+@lru_cache(maxsize=128)
+def _base_stylesheets(dist_path: str, raw_css: tuple[str, ...]) -> tuple[str, ...]:
+    return (f'{dist_path}css/loading.css', *process_raw_css(list(raw_css)))
+
+
 def _ref_properties(model_type: type[Model]) -> tuple[str, ...]:
     props = _REF_PROPERTIES.get(model_type)
     if props is None:
@@ -214,22 +219,6 @@ def drop_default_properties(model_type: type[Model], properties: dict[str, t.Any
     return filtered
 
 
-def _on_change(model: Model, attr: str, callback: Callable[..., None]) -> None:
-    """
-    Registers a property change callback on a model. Bokeh's on_change
-    inspects the signature of the callback on every registration,
-    which dominates model creation when many properties are linked, so
-    the callback is appended directly when the property is known to exist.
-    """
-    callbacks = getattr(model, '_callbacks', None)
-    if callbacks is None or attr not in model.properties():
-        model.on_change(attr, callback)
-        return
-    attr_callbacks = callbacks.setdefault(attr, [])
-    if callback not in attr_callbacks:
-        attr_callbacks.append(callback)
-
-
 def _on_event(model: Model, events: Sequence[str], callback: Callable[[Event], None]) -> None:
     """
     Registers an event callback on a model. Like on_change, bokeh's
@@ -245,7 +234,9 @@ def _on_event(model: Model, events: Sequence[str], callback: Callable[[Event], N
         return
     for event in events:
         event_callbacks.setdefault(event, []).append(callback)
-    model.subscribed_events.update(events)
+    subscribed = model.subscribed_events
+    if not subscribed.issuperset(events):
+        subscribed.update(events)
 
 
 class _PendingEvents(WeakKeyDictionary['Document', dict[str, t.Any]]):
@@ -360,12 +351,19 @@ class Syncable(Renderable):
 
     @classproperty
     @lru_cache(maxsize=None)  # noqa: B019 (cls is not an instance)
-    def _property_mapping(cls):
+    def _property_plan(cls):
         rename = {}
         for scls in cls.__mro__[::-1]:
             if issubclass(scls, Syncable):
                 rename.update(scls._rename)
-        return rename
+        # Renames can collide, in which case the input order decides which value wins.
+        if any(name and name != key for key, name in rename.items()):
+            return rename, None
+        return rename, tuple(key for key, name in rename.items() if name is None)
+
+    @classproperty
+    def _property_mapping(cls):
+        return cls._property_plan[0]
 
     def _class_cached(self, key: str, compute: Callable[[], T]) -> T:
         """
@@ -412,11 +410,20 @@ class Syncable(Renderable):
         _rename class level attribute to map between parameter and
         property names.
         """
-        properties = {
-            self._property_mapping.get(k) or k: v for k, v in params.items()
-            if self._property_mapping.get(k, False) is not None and
-            k not in self._manual_params
-        }
+        manual = self._manual_params
+        mapping = self._property_mapping
+        class_mapping, excluded = type(self)._property_plan
+        if mapping is class_mapping and excluded is not None:
+            properties = params.copy()
+            for k in excluded:
+                properties.pop(k, None)
+            for k in manual:
+                properties.pop(k, None)
+        else:
+            properties = {
+                name or k: v for k, v in params.items()
+                if (name := mapping.get(k, k)) is not None and k not in manual
+            }
         if 'sizing_mode' in properties:
             sm = properties['sizing_mode']
             if sm and ('width' in sm or 'both' in sm) and self.min_width is None:
@@ -431,8 +438,7 @@ class Syncable(Renderable):
             from .config import config
             design = getattr(self, '_design', None)
             spinner_css = design.loading_css() if design else loading_css()
-            stylesheets = [spinner_css, f'{get_dist_path()}css/loading.css']
-            stylesheets += process_raw_css(config.raw_css)
+            stylesheets = [spinner_css, *_base_stylesheets(get_dist_path(), tuple(config.raw_css))]
             stylesheets += config.css_files
             stylesheets += [
                 resolve_stylesheet(self, css_file, '_stylesheets')
@@ -443,8 +449,11 @@ class Syncable(Renderable):
             for stylesheet in stylesheets:
                 if not stylesheet:
                     continue
-                if isinstance(stylesheet, str) and (stylesheet.split('?')[0].endswith('.css') or stylesheet.startswith('http')):
-                    stylesheet = imported_stylesheet(stylesheet)
+                if isinstance(stylesheet, str):
+                    if stylesheet.split('?')[0].endswith('.css') or stylesheet.startswith('http'):
+                        stylesheet = imported_stylesheet(stylesheet)
+                    elif stylesheet == spinner_css:
+                        stylesheet = loading_stylesheet(spinner_css)
                 wrapped.append(stylesheet)
             properties['stylesheets'] = wrapped
         return properties
@@ -500,27 +509,33 @@ class Syncable(Renderable):
                 if pending := self._events.get(doc):
                     self._python_changed.setdefault(ref, set()).update(pending)
 
-        # One callback per subpath is shared by all its properties
-        callbacks: dict[str | None, Callable[..., None]] = {}
+        targets: dict[str, tuple[Model, t.Any, dict | None, Callable[..., None]]] = {}
+        callback: Callable[..., None]
         for p in properties:
             if isinstance(p, tuple):
                 _, p = p
-            m = model
-            if '.' in p:
-                *parts, p = p.split('.')
-                for sp in parts:
-                    m = getattr(m, sp)
-                subpath = '.'.join(parts)
-            else:
-                subpath = None
-            callback = callbacks.get(subpath)
-            if callback is None:
+            path, _, attr = p.rpartition('.')
+            target = targets.get(path)
+            if target is None:
+                m = model
+                if path:
+                    for part in path.split('.'):
+                        m = getattr(m, part)
                 if comm:
-                    callback = partial(self._comm_change, doc, ref, comm, subpath)
+                    callback = partial(self._comm_change, doc, ref, comm, path or None)
                 else:
-                    callback = partial(self._server_change, doc, ref, subpath)
-                callbacks[subpath] = callback
-            _on_change(m, p, callback)
+                    callback = partial(self._server_change, doc, ref, path or None)
+                callbacks = getattr(m, '_callbacks', None)
+                names = m.properties() if callbacks is not None else ()
+                targets[path] = target = (m, names, callbacks, callback)
+            m, names, callbacks, callback = target
+            if callbacks is None or attr not in names:
+                m.on_change(attr, callback)
+                continue
+            # Panel knows the callback signature; avoid inspecting it for every property.
+            attr_callbacks = callbacks.setdefault(attr, [])
+            if callback not in attr_callbacks:
+                attr_callbacks.append(callback)
 
     def _manual_update(
         self, events: tuple[param.parameterized.Event, ...], model: Model, doc: Document,
@@ -694,14 +709,27 @@ class Syncable(Renderable):
         ref = root.ref['id']
         self._changing[ref] = attrs = []
         self._filter_model_echoes(msg, ref, doc)
-        for attr, value in msg.items():
+        unset_attrs = []
+        for attr, value in list(msg.items()):
             # Bokeh raises UnsetValueError if the value is Undefined.
             try:
                 model_val = getattr(model, attr)
+                unset = False
             except UnsetValueError:
-                attrs.append(attr)
-                continue
-            if not model.lookup(attr).property.matches(model_val, value):
+                unset = True
+            desc = model.lookup(attr)
+            prop = desc.property
+            if (
+                value is None
+                and not prop.is_valid(None)
+                and not any(alt.is_valid(None) for alt, _ in prop.alternatives)
+            ):
+                default = desc.instance_default(model)
+                if prop.is_valid(default):
+                    del msg[attr]
+                    unset_attrs.append(attr)
+                    value = default
+            if unset or not prop.matches(model_val, value):
                 attrs.append(attr)
             elif attr == 'data' and isinstance(model, ColumnDataSource) and model.document is not None:
                 # Bokeh notifies on every data assignment to a source in a
@@ -711,7 +739,10 @@ class Syncable(Renderable):
         if attrs:
             self._python_changed.setdefault(ref, set()).update(attrs)
         try:
-            model.update(**msg)
+            for attr in unset_attrs:
+                delattr(model, attr)
+            if msg:
+                model.update(**msg)
         finally:
             changing = [
                 attr for attr in self._changing.get(ref, [])
@@ -1117,11 +1148,15 @@ class Reactive(Syncable, Viewable):
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         design = self._design
         params: dict[str, t.Any] = design.params(self, doc)[0] if design else {}
-        for k, v in self._init_params().items():
-            if k in ('stylesheets', 'tags') and k in params:
-                params[k] = v = params[k] + v
-            elif k not in params or self.param[k].default is not v:
-                params[k] = v
+        initial = self._init_params()
+        if not params:
+            params = dict(initial)
+        else:
+            for k, v in initial.items():
+                if k in ('stylesheets', 'tags') and k in params:
+                    params[k] = params[k] + v
+                elif k not in params or self.param[k].default is not v:
+                    params[k] = v
         with stylesheet_scope(doc):
             properties = self._process_param_change(params)
         self._resolve_stylesheets(properties, doc)
@@ -1130,13 +1165,8 @@ class Reactive(Syncable, Viewable):
     def _resolve_stylesheets(self, properties: dict[str, t.Any], doc: Document | None) -> None:
         if 'stylesheets' not in properties:
             return
-        loading_cache: dict[str, InlineStyleSheet] | None = None
-        spinner_css: str | None = None
         if doc:
             state._stylesheets[doc] = css_cache = state._stylesheets.get(doc, {})
-            loading_cache = state._loading_stylesheets.setdefault(doc, {})
-            design = getattr(self, '_design', None)
-            spinner_css = design.loading_css() if design else loading_css()
         else:
             css_cache = {}
         if doc and 'dist_url' in doc._template_variables:
@@ -1148,13 +1178,7 @@ class Reactive(Syncable, Viewable):
         inline_cache = state._inline_stylesheets.get(doc) if doc else None
         stylesheets = []
         for stylesheet in properties['stylesheets']:
-            if isinstance(stylesheet, str):
-                # Bokeh serializes a raw CSS string inline on every model,
-                # so the loading indicator CSS is wrapped in one shared
-                # InlineStyleSheet per Document instead.
-                if doc is not None and loading_cache is not None and stylesheet == spinner_css:
-                    stylesheet = shared_inline_stylesheet(stylesheet, loading_cache, doc)
-            elif isinstance(stylesheet, ImportedStyleSheet):
+            if isinstance(stylesheet, ImportedStyleSheet):
                 url = stylesheet_url(stylesheet)
                 if url is None:
                     # The stylesheet was destroyed along with the Document
@@ -1163,7 +1187,8 @@ class Reactive(Syncable, Viewable):
                     # unserializable so we have to drop it.
                     continue
                 cached = css_cache.get(url)
-                if cached is not None and stylesheet_url(cached) is not None and cached.document in (None, doc):
+                if (cached is not None and cached.document in (None, doc) and
+                    (cached is stylesheet or stylesheet_url(cached) is not None)):
                     stylesheet = cached
                 else:
                     if stylesheet.document is not None and stylesheet.document is not doc:
@@ -2171,9 +2196,9 @@ class ReactiveHTMLMetaclass(ReactiveMetaBase):
                   (isinstance(cparam, param.ClassSelector) and
                    isinstance(cparam.class_, type) and
                    (not issubclass(cparam.class_, param.Parameterized) or
-                    issubclass(cparam.class_, Reactive)))):
+                    issubclass(cparam.class_, Viewable)))):
                 # Any parameter which can be consistently serialized
-                # (except) Panel Reactive objects can be reflected
+                # (except) Panel Viewable objects can be reflected
                 # on the data model
                 ignored.append(child)
         ignored.remove('name')
@@ -2816,7 +2841,7 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                 new_children[prop] = prop
                 if self._child_config.get(prop) == 'literal':
                     data_msg[prop] = HTML_SANITIZER.clean(str(v)) if v is not None else None
-                elif prop in model.data.properties():
+                elif prop in model.data.properties() and not isinstance(v, Viewable):
                     data_msg[prop] = v
             elif prop in list(Reactive.param)+['events']:
                 model_msg[prop] = v
@@ -2827,23 +2852,21 @@ class ReactiveHTML(ReactiveCustomBase, metaclass=ReactiveHTMLMetaclass):
                 )
             ):
                 continue
-            elif isinstance(v, list) and all(isinstance(vs, param.Parameterized) for vs in v):
+            elif isinstance(v, list) and v and all(isinstance(vs, param.Parameterized) for vs in v):
                 from .io.datamodel import create_linked_datamodel
                 old = getattr(model.data, prop)
-                if isinstance(old, list):
-                    mapping = {getattr(o, "name", o): o for o in old}
-                    vals = []
-                    for vs in v:
-                        if (vname:=f"{root.ref['id']}-{id(vs)}") in mapping:
-                            vals.append(mapping[vname])
-                        else:
-                            vals.append(create_linked_datamodel(vs, root))
-                    v = vals
-                data_msg[prop] = v
+                mapping = (
+                    {o.name: o for o in old if isinstance(o, DataModel) and o.name is not None}
+                    if isinstance(old, list) else {}
+                )
+                data_msg[prop] = [
+                    mapping.get(f"{root.ref['id']}-{id(vs)}") or create_linked_datamodel(vs, root)
+                    for vs in v
+                ]
             elif isinstance(v, param.Parameterized):
                 from .io.datamodel import create_linked_datamodel
                 old = getattr(model.data, prop)
-                if old.name == f"{root.ref['id']}-{id(v)}":
+                if isinstance(old, DataModel) and old.name == f"{root.ref['id']}-{id(v)}":
                     v = old
                 else:
                     v = create_linked_datamodel(v, root)

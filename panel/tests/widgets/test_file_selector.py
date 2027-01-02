@@ -174,6 +174,54 @@ def test_file_selector_file_pattern(test_dir):
 
     assert selector._selector._lists[False].options == ['⬆ ..', 'a']
 
+    selector.file_pattern = 'b'
+    assert selector._selector._lists[False].options == ['⬆ ..', 'b']
+
+
+def test_file_selector_file_pattern_list(test_dir):
+    selector = FileSelector(test_dir, file_pattern=['a', 'b'])
+
+    selector._directory.value = os.path.join(test_dir, 'subdir1')
+    selector._go.clicks = 1
+
+    assert selector._selector._lists[False].options == ['⬆ ..', 'a', 'b']
+
+
+def test_file_selector_file_pattern_list_empty(test_dir):
+    selector = FileSelector(test_dir, file_pattern=[])
+
+    selector._directory.value = os.path.join(test_dir, 'subdir1')
+    selector._go.clicks = 1
+
+    assert selector._selector._lists[False].options == ['⬆ ..']
+
+
+def test_local_file_provider_ls_multiple_patterns(test_dir):
+    provider = LocalFileProvider()
+    subdir1 = os.path.join(test_dir, 'subdir1')
+    _, files = provider.ls(subdir1, ['a*', 'a', 'b'])
+    assert sorted(files) == [
+        os.path.join(subdir1, 'a'),
+        os.path.join(subdir1, 'b'),
+    ]
+    _, empty = provider.ls(subdir1, [])
+    assert empty == []
+    with pytest.raises(TypeError, match='file_pattern must be a str or a list of str'):
+        provider.ls(subdir1, ['a', 123])
+
+
+def test_remote_file_provider_ls_multiple_patterns(fs, test_dir):
+    provider = RemoteFileProvider(fs=fs)
+    provider.sep = os.sep
+    subdir1 = os.path.join(test_dir, 'subdir1')
+    _, files = provider.ls(subdir1, ['a*', 'a', 'b'])
+    assert sorted(files) == [
+        os.path.join(subdir1, 'a').replace(os.sep, '/'),
+        os.path.join(subdir1, 'b').replace(os.sep, '/'),
+    ]
+    _, empty = provider.ls(subdir1, [])
+    assert empty == []
+
 
 def test_file_selector_double_click_up(test_dir):
     selector = FileSelector(test_dir)
@@ -355,6 +403,20 @@ def test_remote_file_selector_navigate_into_subdir(memory_fs):
 
     assert selector._cwd == 'memory:///root/sub'
     assert 'memory:///root/sub/a.txt' in selector._selector.options.values()
+
+
+def test_remote_file_selector_keeps_selection_when_navigating(memory_fs):
+    selector = FileSelector('/root/sub', fs=memory_fs, root_directory='/root')
+    selector._selector.value = ['/root/sub/a.txt']
+    values = []
+    selector.param.watch(lambda e: values.append(e.new), 'value')
+
+    selector._directory.value = '/root'
+    selector._go.clicks = 1
+
+    assert '/root/sub/a.txt' not in selector._selector.options.values()
+    assert selector.value == ['/root/sub/a.txt']
+    assert values == []
 
 
 def test_remote_file_selector_up_uses_provider_sep(memory_fs, monkeypatch):

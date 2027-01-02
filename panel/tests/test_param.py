@@ -2087,6 +2087,29 @@ def test_jsoninit_instance_from_env_var():
     assert test.a == 2
     del os.environ['PARAM_JSON_INIT']
 
+
+def test_jsoninit_json_file_utf8(tmp_path):
+    json_file = tmp_path / 'init.json'
+    json_file.write_text('{"a": "café"}', encoding='utf-8')
+
+    class Test(param.Parameterized):
+        a = param.String()
+
+    test = Test()
+    JSONInit(json_file=str(json_file))(test)
+
+    assert test.a == 'café'
+
+
+def test_jsoninit_missing_json_file_does_not_raise(tmp_path):
+    class Test(param.Parameterized):
+        a = param.Integer(default=0)
+
+    test = Test()
+    JSONInit(json_file=str(tmp_path / 'missing.json'))(test)
+
+    assert test.a == 0
+
 def test_change_object_and_keep_parameters():
     """Test that https://github.com/holoviz/panel/issues/1581 is solved"""
     # Given
@@ -2502,6 +2525,21 @@ def test_paramfunction_bare_lazy_no_warning(caplog):
 
     for log_record in caplog.records:
         assert "The function 'foo' does not have any dependencies and will never update" not in log_record.message
+
+
+def test_panel_lazy_evaluates_when_rendered(document, comm):
+    calls = []
+
+    def view():
+        calls.append('view')
+        return 'bar'
+
+    tabs = Tabs(('A', 'foo'), ('B', panel(view, lazy=True)), dynamic=True)
+    tabs.get_root(document, comm)
+    assert calls == []
+
+    tabs.active = 1
+    assert calls == ['view']
 
 
 def test_param_editablefloatslider_with_bounds():

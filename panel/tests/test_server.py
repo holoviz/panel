@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 import weakref
 
 from concurrent.futures import ThreadPoolExecutor
@@ -55,6 +56,7 @@ from panel.tests.util import (
     get_open_ports, reverse_proxy as reverse_proxy_ctx, serve_and_request,
     serve_and_wait, unix_only, wait_for_server, wait_until,
 )
+from panel.util.warnings import PanelUserWarning
 from panel.widgets import (
     Button, Tabulator, TextEditor, TextInput,
 )
@@ -148,6 +150,26 @@ def test_server_static_dirs():
     with open(__file__, encoding='utf-8') as f:
         assert f.read() == r.content.decode('utf-8').replace('\r\n', '\n')
 
+def test_get_server_warns_on_unknown_option(tmp_path):
+    with pytest.warns(PanelUserWarning, match="'static_dics'.*Did you mean 'static_dirs'"):
+        server = get_server(
+            Markdown('# Title'), address='127.0.0.1', static_dics={'assets': str(tmp_path)}
+        )
+    server.stop()
+
+
+def test_get_server_known_passthrough_options_do_not_warn():
+    # Options of Panel's Server, Bokeh's Server and BokehTornado, and Tornado
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', PanelUserWarning)
+        server = get_server(
+            Markdown('# Title'), address='127.0.0.1', num_loops=1, use_xheaders=True,
+            keep_alive_milliseconds=1000, http_server_kwargs={}, websocket_ping_interval=10,
+            use_forwarded_uri=True
+        )
+    server.stop()
+
+
 def test_server_non_ascii_route():
     r = serve_and_request({'/儀表板': Markdown('# Title')}, suffix='/%E5%84%80%E8%A1%A8%E6%9D%BF')
 
@@ -209,6 +231,13 @@ def test_server_prefix_root_redirect():
 
     assert response.status_code == 200
     assert response.url.endswith('/foo/')
+
+@pytest.mark.parametrize('suffix', ['/foo', '/foo/'])
+def test_server_prefix_root_redirects_to_single_app(suffix):
+    response = serve_and_request({'app': Markdown('# Title')}, prefix='/foo', suffix=suffix)
+
+    assert response.status_code == 200
+    assert response.url.endswith('/foo/app')
 
 @pytest.mark.parametrize('prefix', ['', '/sub'])
 def test_server_wsgi_app_mounted_on_subpath(prefix, monkeypatch):
@@ -3093,7 +3122,27 @@ def test_serve_show_opens_single_tab(num_procs):
     assert out.count('SHOW') == 1
 
 
-def test_serve_threaded_after_main_thread_finishes():
+@pytest.mark.parametrize('interpreter', [[], ['-m', 'IPython', '--simple-prompt']], ids=['python', 'ipython'])
+def test_serve_threaded_stops_when_leaving_prompt(interpreter):
+    if 'IPython' in interpreter:
+        pytest.importorskip('IPython')
+    # https://github.com/holoviz/panel/issues/6776
+    script = (
+        "import panel as pn; "
+        "pn.serve(lambda: pn.panel('x'), port=0, show=False, threaded=True)"
+    )
+    process = subprocess.run(
+        [sys.executable, *interpreter, "-i", "-c", script],
+        input="exit()\n", text=True, capture_output=True, timeout=60
+    )
+    assert process.returncode == 0
+    assert "Launching server" in process.stdout
+
+
+@pytest.mark.parametrize('interpreter', [[], ['-m', 'IPython']], ids=['python', 'ipython'])
+def test_serve_threaded_after_main_thread_finishes(interpreter):
+    if 'IPython' in interpreter:
+        pytest.importorskip('IPython')
     # https://github.com/holoviz/panel/issues/9044
     port = get_open_ports()[0]
     script = (
@@ -3101,7 +3150,7 @@ def test_serve_threaded_after_main_thread_finishes():
         f"pn.serve(lambda: pn.panel('x'), port={port}, show=False, threaded=True,\n"
         "         liveness=True)\n"
     )
-    process = subprocess.Popen([sys.executable, "-c", script])
+    process = subprocess.Popen([sys.executable, *interpreter, "-c", script])
     try:
         # The script's main thread finishes before the server responds
         wait_for_server(port, timeout=60)

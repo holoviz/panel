@@ -40,6 +40,15 @@ def test_vizzu_applies_indexless(frame):
     assert Vizzu.applies(frame) == 0
 
 
+def test_vizzu_initial_selection(document, comm):
+    vizzu = Vizzu(DATA, selection=[1])
+    model = vizzu.get_root(document, comm)
+
+    assert model.data._source.selected.indices == [1]
+    vizzu.selection = [0]
+    assert model.data._source.selected.indices == [0]
+
+
 def test_vizzu_dict_and_dataframe_data(document, comm):
     vizzu = Vizzu(DATA)
     model = vizzu.get_root(document, comm)

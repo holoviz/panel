@@ -5,7 +5,7 @@ pytest.importorskip("playwright")
 from playwright.sync_api import expect
 
 from panel.tests.util import serve_component, wait_until
-from panel.widgets import Player
+from panel.widgets import DiscretePlayer, Player
 
 pytestmark = pytest.mark.ui
 
@@ -50,6 +50,33 @@ def test_show_value(page):
 
     wait_until(lambda: page.query_selector('.pn-player-value') is not None)
     assert page.query_selector('.pn-player-value') is not None
+
+
+def test_player_updates_bounds_and_value(page):
+    player = Player(value=2, show_value=True)
+    serve_component(page, player)
+    slider = page.get_by_role('slider')
+    expect(slider).to_have_value('2')
+
+    player.param.update(start=1, end=20)
+    expect(slider).to_have_attribute('min', '1')
+    expect(slider).to_have_attribute('max', '20')
+
+    player.value = 15
+    expect(slider).to_have_value('15')
+    expect(page.locator('.pn-player-value')).to_have_text('15')
+
+
+def test_discrete_player_updates_frame_label(page):
+    player = DiscretePlayer(options={'One': 1, 'Two': 2})
+    serve_component(page, player)
+    label = page.locator('.pn-player-value')
+    expect(label).to_have_text('One')
+
+    player.value = 2
+    expect(label).to_have_text('Two')
+    player.options = {'A': 1, 'B': 2}
+    expect(label).to_have_text('B')
 
 
 def test_label(page):
@@ -111,6 +138,7 @@ def test_player_visible_loop_options(page):
 
     player.visible_loop_options = ["reflect"]
     expect(page.locator(".reflect")).to_be_visible()
+    expect(page.locator(".reflect")).to_be_checked()
     expect(page.locator(".loop")).to_be_hidden()
     expect(page.locator(".once")).to_be_hidden()
 

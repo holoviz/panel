@@ -92,6 +92,8 @@ class NotificationAreaBase(param.Parameterized):
         'center-right'], doc="""
         Position of the notification area on the screen (e.g., 'top-right', 'bottom-left').""")  # type: ignore[assignment, ty:invalid-assignment]
 
+    _stylesheets: t.ClassVar[list[str]]
+
     __abstract = True
 
     def clear(self):
@@ -278,11 +280,11 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
           }
         })""",
       "notifications": """
-      for (notification of [...data.notifications]) {
+      for (const notification of [...data.notifications]) {
           if (notification._destroyed || notification._rendered) {
             continue
           }
-          var config = {
+          const config = {
             duration: notification.duration,
             type: notification.notification_type,
             message: notification.message
@@ -293,8 +295,8 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
           if (notification.icon != null) {
             config.icon = notification.icon;
           }
-          let toast = state.toaster.open(config);
-          function destroy() {
+          const toast = state.toaster.open(config);
+          const destroy = () => {
             notification._destroyed = true;
           }
           notification._rendered = true
@@ -303,7 +305,7 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
             setTimeout(destroy, notification.duration)
           }
           if (notification.properties === undefined) {
-            return
+            continue
           }
           view.connect(notification.properties._destroyed.change, function () {
             state.toaster.dismiss(toast)
@@ -314,7 +316,7 @@ class NotificationArea(NotificationAreaBase, ReactiveHTML):
       "position": """
         script('_clear');
         script('render');
-        for (notification of data.notifications) {
+        for (const notification of data.notifications) {
           notification._rendered = false;
         }
         script('notifications');

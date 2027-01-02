@@ -619,3 +619,30 @@ class TestChatMessage:
     def test_serialize_file_input_message(self, contents, mime_type, expected):
         message = ChatMessage(object=_FileInputMessage(contents, "file", mime_type))
         assert message.serialize() == expected
+
+    def test_toggle_edit_and_copy_icons(self):
+        message = ChatMessage("Hello")
+        assert message.edit_icon.visible
+        assert message.chat_copy_icon.visible
+        assert message.chat_copy_icon.value == "Hello"
+
+        message.edit_icon.value = True
+        assert message._placeholder.object is message._edit_area
+
+        message.param.update(show_edit_icon=False, show_copy_icon=False)
+        assert not message.edit_icon.visible
+        assert not message.edit_icon.value
+        assert message._placeholder.object is message._object_panel
+        assert not message.chat_copy_icon.visible
+        assert message.chat_copy_icon.value == ""
+
+        message.param.update(show_edit_icon=True, show_copy_icon=True)
+        assert message.edit_icon.visible
+        assert message.chat_copy_icon.visible
+        assert message.chat_copy_icon.value == "Hello"
+
+        message.object = Button()
+        message.param.update(show_edit_icon=False, show_copy_icon=False)
+        message.param.update(show_edit_icon=True, show_copy_icon=True)
+        assert not message.edit_icon.visible
+        assert not message.chat_copy_icon.visible

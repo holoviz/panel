@@ -436,7 +436,7 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         self.param.watch(self._update_options, ['options', 'formatter', 'label'])
         self.param.watch(self._update_value, 'value')
         self.param.watch(self._update_value, 'value_throttled')
-        self.param.watch(self._update_style, self._style_params)
+        self.param.watch(self._update_style, [*self._style_params, 'show_value'])
         self.param.watch(self._update_slider_params, self._slider_style_params)
 
     def _update_options(self, *events):
@@ -1205,6 +1205,9 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
         edit = Row(self._label, self._start_edit, sep, self._end_edit,
                    sizing_mode='stretch_width', margin=0)
         self._composite.extend([edit, self._slider])
+        # Bokeh's Spinner only reformats its text on a value signal.
+        for editor in (self._start_edit, self._end_edit):
+            editor.jscallback(format="cb_obj.properties.value.change.emit()")
         self._start_edit.jscallback(args={'slider': self._slider, 'end': self._end_edit}, value="""
         // start value always smaller than the end value
         if (cb_obj.value >= end.value) {
@@ -1315,8 +1318,8 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
             show_value=self.show_value,
             tooltips=self.tooltips
         )
-        self._start_edit.step = self.step
-        self._end_edit.step = self.step
+        self._start_edit.param.update(format=self.format, step=self.step)
+        self._end_edit.param.update(format=self.format, step=self.step)
 
     @param.depends('value', watch=True)
     def _update_value(self):

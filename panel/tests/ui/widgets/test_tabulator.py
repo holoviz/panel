@@ -2049,6 +2049,21 @@ def test_tabulator_selection_selectable_disabled(page, df_mixed):
         assert 'tabulator-selected' not in rows.nth(i).get_attribute('class')
 
 
+def test_tabulator_change_selectable(page, df_mixed):
+    widget = Tabulator(df_mixed)
+    serve_component(page, widget)
+    selectable = page.locator('.tabulator-row.tabulator-selectable')
+    expect(selectable).to_have_count(len(df_mixed))
+
+    widget.selectable = False
+    expect(selectable).to_have_count(0)
+    expect(page.locator('.tabulator-row')).to_have_count(len(df_mixed))
+
+    widget.selectable = True
+    selectable.first.click()
+    wait_until(lambda: widget.selection == [0], page)
+
+
 def test_tabulator_selectable_disabled_rows_not_marked_selectable(page, df_mixed):
     widget = Tabulator(df_mixed, selectable=False)
 
@@ -2312,6 +2327,23 @@ def test_tabulator_row_content(page, df_mixed, embed_content):
 
         expected_expanded.remove(i)
         wait_until(lambda: widget.expanded == expected_expanded, page)
+
+
+def test_tabulator_update_expand_column(page, df_mixed):
+    widget = Tabulator(df_mixed)
+    serve_component(page, widget)
+    expect(page.locator('.tabulator-row')).to_have_count(len(df_mixed))
+
+    widget.row_content = lambda row: f"Detail: {row['str']}"
+    cells = page.locator('.tabulator-cell.pnx-expand')
+    expect(cells).to_have_count(len(df_mixed))
+    cells.first.click()
+    detail = page.get_by_text(f"Detail: {df_mixed.iloc[0]['str']}")
+    expect(detail).to_be_visible()
+
+    widget.row_content = None
+    expect(cells).to_have_count(0)
+    expect(detail).to_have_count(0)
 
 
 def test_tabulator_row_content_expand_cell_class_and_aria(page, df_mixed):
@@ -3584,6 +3616,52 @@ def test_tabulator_sorters_from_client(page, df_mixed):
 
     expected_df_sorted = df_mixed.sort_values('float', ascending=True)
     assert widget.current_view.equals(expected_df_sorted)
+
+
+@pytest.fixture
+def hold_server_messages(page):
+    pending = []
+    holding = False
+
+    def connect(ws):
+        server = ws.connect_to_server()
+        server.on_message(lambda msg: pending.append((ws, msg)) if holding else ws.send(msg))
+
+    page.route_web_socket('**/ws', connect)
+
+    @contextmanager
+    def hold():
+        nonlocal holding
+        holding = True
+        try:
+            yield
+        finally:
+            for ws, msg in pending:
+                ws.send(msg)
+            pending.clear()
+            holding = False
+
+    return hold
+
+
+@pytest.mark.parametrize('multi', [False, True])
+def test_tabulator_quick_remote_sort_clicks(page, hold_server_messages, multi):
+    df = pd.DataFrame({'group': [1, 1, 1], 'letter': ['A', 'B', 'C']})
+    initial = [{'field': 'group', 'dir': 'asc'}] if multi else []
+    widget = Tabulator(df, pagination='remote', page_size=2, sorters=initial)
+    serve_component(page, widget)
+    header = page.locator('.tabulator-col[tabulator-field="letter"]')
+    sorter = header.locator('.tabulator-col-sorter')
+    expect(sorter).to_be_visible()
+    modifiers = ['Shift'] if multi else []
+    with hold_server_messages():
+        sorter.click(modifiers=modifiers)
+        wait_until(lambda: widget.sorters == initial + [{'field': 'letter', 'dir': 'asc'}], page)
+        sorter.click(modifiers=modifiers)
+
+    expect(page.locator('.tabulator-cell[tabulator-field="letter"]')).to_have_text(['C', 'B'])
+    expect(header).to_have_attribute('aria-sort', 'descending')
+    assert widget.sorters == initial + [{'field': 'letter', 'dir': 'desc'}]
 
 
 def test_tabulator_sorters_pagination_no_page_reset(page):
@@ -5732,6 +5810,34 @@ def test_tabulator_patch_with_header_filter_refilters_rows(page):
     expect(cells).to_have_text(['A0', 'A1', 'A5', 'A7', 'A9'])
 
 
+def test_tabulator_stream_during_filtered_edit(page, hold_server_messages):
+    df = pd.DataFrame({'group': list('ABCDD'), 'letter': list('XXXXZ')})
+    widget = Tabulator(df, header_filters={'group': {'type': 'input', 'func': 'like'}})
+
+    def stream(event):
+        if event.new:
+            state.curdoc.add_next_tick_callback(lambda: widget.stream(pd.DataFrame({'group': ['D'], 'letter': ['Y']})))
+
+    widget.param.watch(stream, 'filters')
+    edits = []
+    widget.on_edit(lambda e: edits.append((e.row, e.old, e.value)))
+    serve_component(page, widget)
+    cells = page.locator('.tabulator-cell[tabulator-field="letter"]')
+    editor = cells.locator('input')
+    with hold_server_messages():
+        _filter_header(page, 'D')
+        wait_until(lambda: len(widget.value) == 6, page)
+        page.get_by_text('Z', exact=True).click()
+        editor.fill('ZZ')
+
+    wait_for_data_synced(page, widget)
+    expect(editor).to_have_value('ZZ')
+    editor.press('Enter')
+    expect(cells).to_have_text(['X', 'ZZ', 'Y'])
+    wait_until(lambda: edits == [(4, 'Z', 'ZZ')], page)
+    assert widget.value.letter.tolist() == ['X', 'X', 'X', 'X', 'ZZ', 'Y']
+
+
 def test_tabulator_stream_with_header_filter_filters_rows(page):
     df = pd.DataFrame({'s': ['A0', 'B1', 'A2']})
     widget = Tabulator(df, header_filters={'s': {'type': 'input', 'func': 'like'}}, show_index=False)
@@ -6197,3 +6303,181 @@ def test_tabulator_scrolled_x_class(page):
 
     holder.evaluate('el => { el.scrollLeft = 0 }')
     expect(table).not_to_have_class(re.compile('pnx-scrolled-x'))
+
+
+# Tabulator creates the table in a timeout after its constructor, holding that
+# back makes model changes deterministically land while the table is building.
+_HOLD_TABULATOR_BUILD = """
+window.__heldTabulators = []
+let held = true
+window.__releaseTabulators = () => {
+  held = false
+  for (const table of window.__heldTabulators.splice(0)) {
+    if (!table.destroyed) {
+      table._create()
+    }
+  }
+}
+Object.defineProperty(window, 'Tabulator', {
+  configurable: true,
+  set(Tabulator) {
+    const create = Tabulator.prototype._create
+    Tabulator.prototype._create = function() {
+      if (held) {
+        window.__heldTabulators.push(this)
+      } else {
+        create.call(this)
+      }
+    }
+    Object.defineProperty(window, 'Tabulator', {value: Tabulator, writable: true, configurable: true})
+  },
+})
+"""
+
+_TABULATOR_MODEL = "[...Bokeh.documents[0].all_models].find(m => m.type.endsWith('DataTabulator'))"
+
+
+@pytest.mark.parametrize('change', ['value', 'titles', 'hidden_columns'])
+def test_tabulator_change_while_building(page, change):
+    """Column changes made before Tabulator has built the table are shown once it is."""
+    df = pd.DataFrame({'A': [1, 2, 3], 'B': ['x', 'y', 'z'], 'C': [1.5, 2.5, 3.5]})
+    if change == 'value':
+        widget = Tabulator(pd.DataFrame())
+    else:
+        widget = Tabulator(df, hidden_columns=['C'])
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script(_HOLD_TABULATOR_BUILD)
+
+    serve_component(page, widget)
+    wait_until(lambda: page.evaluate('window.__heldTabulators.length') == 1, page)
+
+    if change == 'value':
+        widget.value = df
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.columns.length') == 4, page)
+        expected = ['index', 'A', 'B', 'C']
+    elif change == 'titles':
+        widget.titles = {'A': 'Alpha'}
+        wait_until(lambda: page.evaluate(
+            f'{_TABULATOR_MODEL}.columns.some(c => c.title === "Alpha")'
+        ), page)
+        expected = ['index', 'Alpha', 'B']
+    else:
+        widget.hidden_columns = ['A']
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.hidden_columns[0]') == 'A', page)
+        expected = ['index', 'B', 'C']
+    page.evaluate('window.__releaseTabulators()')
+
+    wait_for_table(page)
+    headers = page.locator('.tabulator-col:visible .tabulator-col-title')
+    wait_until(lambda: [h.strip() for h in headers.all_inner_texts() if h.strip()] == expected, page)
+    expect(page.locator('.tabulator-row')).to_have_count(3)
+    expect(page.locator('.tabulator-row').first).to_be_visible()
+    assert errors == []
+
+
+@pytest.mark.parametrize('change', ['sorters', 'patch', 'frozen_rows', 'page'])
+def test_tabulator_row_change_while_building(page, change):
+    """Row, sort and page changes made before Tabulator has built the table are applied once it is."""
+    df = pd.DataFrame({'A': list(range(6)), 'B': list('abcdef')})
+    kwargs = {'pagination': 'local', 'page_size': 2} if change == 'page' else {}
+    widget = Tabulator(df, **kwargs)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script(_HOLD_TABULATOR_BUILD)
+
+    serve_component(page, widget)
+    wait_until(lambda: page.evaluate('window.__heldTabulators.length') == 1, page)
+
+    if change == 'sorters':
+        widget.sorters = [{'field': 'A', 'dir': 'desc'}]
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.sorters.length') == 1, page)
+        expected = ['5', '4', '3', '2', '1', '0']
+    elif change == 'patch':
+        widget.patch({'A': [(0, 100)]})
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.source.data.A[0]') == 100, page)
+        expected = ['100', '1', '2', '3', '4', '5']
+    elif change == 'frozen_rows':
+        widget.frozen_rows = [0]
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.frozen_rows.length') == 1, page)
+        expected = ['0', '1', '2', '3', '4', '5']
+    else:
+        widget.page = 2
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.page') == 2, page)
+        expected = ['2', '3']
+    page.evaluate('window.__releaseTabulators()')
+
+    wait_for_table(page)
+    cells = page.locator('.tabulator-row .tabulator-cell[tabulator-field="A"]')
+    expect(cells).to_have_text(expected)
+    if change == 'frozen_rows':
+        expect(page.locator('.tabulator-frozen-rows-holder .tabulator-row')).to_have_count(1)
+    elif change == 'sorters':
+        assert widget.sorters == [{'field': 'A', 'dir': 'desc'}]
+    assert errors == []
+
+
+@pytest.mark.parametrize('change', [
+    'page_size', 'page_size_remote', 'shrink', 'stream', 'page_size_and_page',
+    'page_size_initial_page', 'page_size_and_stream',
+])
+def test_tabulator_pagination_change_while_building(page, change):
+    """Changes to the page size, data and page made before Tabulator has built a paginated table are applied once it is."""
+    df = pd.DataFrame({'A': list(range(12)), 'B': list('abcdefghijkl')})
+    if change == 'page_size_remote':
+        widget = Tabulator(df.iloc[:6], pagination='remote', page_size=2, page_size_options=[2, 4, 6])
+    elif change == 'shrink':
+        widget = Tabulator(df.iloc[:6], pagination='local', page_size=2, page=3)
+    elif change == 'stream':
+        widget = Tabulator(df.iloc[:4], pagination='local', page_size=2)
+    elif change == 'page_size_and_page':
+        widget = Tabulator(df, pagination='local', page_size=2)
+    elif change == 'page_size_initial_page':
+        widget = Tabulator(df, pagination='local', page_size=2, page=2)
+    else:
+        widget = Tabulator(df.iloc[:6], pagination='local', page_size=2)
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.add_init_script(_HOLD_TABULATOR_BUILD)
+
+    serve_component(page, widget)
+    wait_until(lambda: page.evaluate('window.__heldTabulators.length') == 1, page)
+
+    expected_page = None
+    if change in ('page_size', 'page_size_remote'):
+        widget.page_size = 4
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.page_size') == 4, page)
+        expected = ['0', '1', '2', '3']
+    elif change == 'shrink':
+        widget.value = df.iloc[:2]
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.max_page') == 1, page)
+        expected = ['0', '1']
+    elif change == 'stream':
+        widget.stream(df.iloc[4:6], reset_index=False)
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.source.data.A.length') == 6, page)
+        expected, expected_page = ['4', '5'], 3
+    elif change == 'page_size_and_stream':
+        widget.page_size = 3
+        widget.stream(df.iloc[6:], reset_index=False, follow=True)
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.source.data.A.length') == 12, page)
+        expected, expected_page = ['9', '10', '11'], 4
+    else:
+        widget.page_size = 3
+        if change == 'page_size_and_page':
+            widget.page = 2
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.page_size') == 3, page)
+        expected, expected_page = ['3', '4', '5'], 2
+    if expected_page is not None:
+        wait_until(lambda: page.evaluate(f'{_TABULATOR_MODEL}.page') == expected_page, page)
+    page.evaluate('window.__releaseTabulators()')
+
+    wait_for_table(page)
+    cells = page.locator('.tabulator-row .tabulator-cell[tabulator-field="A"]')
+    expect(cells).to_have_text(expected)
+    if change == 'page_size_remote':
+        expect(page.locator('.tabulator-page-size')).to_have_value('4')
+        assert page.evaluate(f'{_TABULATOR_MODEL}.page_size') == 4
+    if expected_page is not None:
+        assert widget.page == expected_page
+        assert page.evaluate(f'{_TABULATOR_MODEL}.page') == expected_page
+    assert errors == []

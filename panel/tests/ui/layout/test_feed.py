@@ -225,6 +225,30 @@ def test_feed_scroll_to_latest_while_earlier_children_load(page):
     wait_until(lambda: feed_el.evaluate('(el) => el.scrollHeight - el.scrollTop - el.clientHeight') <= 1, page)
 
 
+@pytest.mark.parametrize('view_latest', [False, True])
+@pytest.mark.parametrize('index', [5, 50, 75])
+def test_feed_scroll_to_index(page, view_latest, index):
+    feed = Feed(*range(ITEMS), height=250, load_buffer=20, view_latest=view_latest)
+    serve_component(page, feed)
+    wait_until(lambda: feed.visible_range is not None, page)
+    if view_latest:
+        wait_until(lambda: feed.visible_range[-1] >= ITEMS - 2, page)
+
+    feed.scroll_to(index)
+
+    feed_el = page.locator('.bk-panel-models-feed-Feed')
+    target = feed_el.locator('pre').get_by_text(str(index), exact=True)
+
+    def at_target():
+        assert target.count() == 1
+        offset = target.bounding_box()['y'] - feed_el.bounding_box()['y']
+        assert offset == pytest.approx(0, abs=10)
+    wait_until(at_target, page)
+    # Loading further objects around the target must not move it
+    page.wait_for_timeout(300)
+    at_target()
+
+
 def test_feed_scroll_to_latest_outside_limit_stays(page):
     feed = Feed(*list(range(ITEMS)), height=250)
     serve_component(page, feed)

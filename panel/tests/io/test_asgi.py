@@ -524,11 +524,19 @@ def test_asgi_prefix(asgi_client):
         assert client.get('/prefix/liveness').status_code == 404
 
 
-def test_asgi_prefix_root_redirects_to_single_app(asgi_client):
+@pytest.mark.parametrize('path', ['/prefix', '/prefix/'])
+def test_asgi_prefix_root_redirects_to_single_app(asgi_client, path):
     with asgi_client(prefix='/prefix') as client:
-        r = client.get('/prefix/', follow_redirects=False)
+        r = client.get(path, follow_redirects=False)
     assert r.status_code == 302
     assert r.headers['location'] == '/prefix/app'
+
+
+def test_asgi_root_path_redirects_to_single_app(asgi_apps):
+    with TestClient(asgi_apps(prefix='/prefix'), root_path='/mounted') as client:
+        r = client.get('/mounted/prefix', follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers['location'] == '/mounted/prefix/app'
 
 
 def test_asgi_prefixed_root_app_redirects_to_trailing_slash(asgi_client):

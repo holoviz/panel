@@ -264,6 +264,14 @@ class Audio(_MediaBase):
     def _detect_format(cls, data: bytes):
         return _detect_audio_format(data) or cls._default_mime
 
+    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        if (
+            'sample_rate' in params and 'object' not in params and
+            isinstance(self.object, (np.ndarray, TensorLike))
+        ):
+            params = dict(params, object=self.object)
+        return super()._process_param_change(params)
+
 
 def _detect_video_format(data: bytes) -> str | None:
     """

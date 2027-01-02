@@ -46,6 +46,7 @@ if t.TYPE_CHECKING:
     from bokeh.document import Document
     from bokeh.model import Model
     from pyviz_comms import Comm
+    from typing_extensions import Self
 
     from ..models.widgets import DoubleClickEvent
 
@@ -61,7 +62,9 @@ class SelectBase(Widget):
     def labels(self):
         labels = []
         for o in self.options:
-            if isinstance(o, param.Parameterized) and not PARAM_NAME_PATTERN.match(o.name):
+            if type(o) is str or type(o) is int:
+                labels.append(str(o))
+            elif isinstance(o, param.Parameterized) and not PARAM_NAME_PATTERN.match(o.name):
                 labels.append(o.name)
             else:
                 labels.append(str(o))
@@ -100,40 +103,35 @@ class SingleSelectBase(SelectBase):
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super()._process_param_change(params)
-        labels, values = self.labels, self.values
-        unique = len(set(self.unicode_values)) == len(labels) and self._allows_values
-        if 'value' in props:
-            val = props['value']
-            if isIn(val, values):
-                unicode_values = self.unicode_values if unique else labels
-                props['value'] = unicode_values[indexOf(val, values)]
-            elif values:
-                self.value = self.param['value'].default if self._allows_none else self.values[0]
-                if not self._allows_none:
-                    del props['value']
-            else:
-                if self._restrict:
-                    self.value = self.param['value'].default
-                if self._allows_none:
-                    props['value'] = self.value
-
         option_prop = self._property_mapping.get('options', 'options')
-        is_list = isinstance(self.param['value'], param.List)
-        if option_prop in props and not is_list:
-            if isinstance(self.options, dict):
-                if unique and self._allows_values:
-                    options = [(v, l) for l,v in zip(labels, self.unicode_values)]
-                else:
-                    options = labels
-                props[option_prop] = options
+        options_changed = option_prop in props and not isinstance(self.param['value'], param.List)
+        if not options_changed and 'value' not in props:
+            return props
+
+        labels, values = self.labels, self.values
+        unicode_values = self.unicode_values if self._allows_values else labels
+        unique = self._allows_values and len(set(unicode_values)) == len(labels)
+        model_values = unicode_values if unique else labels
+        if options_changed:
+            if isinstance(self.options, dict) and unique:
+                props[option_prop] = list(zip(unicode_values, labels))
             else:
-                props[option_prop] = self.unicode_values
-            val = self.value
-            if values:
-                if not isIn(val, values) and self._restrict:
-                    self.value = self.param['value'].default if self._allows_none else values[0]
-            else:
+                props[option_prop] = model_values
+
+        value = props.get('value', self.value)
+        try:
+            index = indexOf(value, values)
+        except ValueError:
+            if not self._restrict:
+                props['value'] = '' if value is None else str(value)
+                return props
+            if not values or self._allows_none:
                 self.value = self.param['value'].default
+                props['value'] = self.value
+                return props
+            self.value = values[0]
+            index = 0
+        props['value'] = model_values[index]
         return props
 
     @property
@@ -292,9 +290,10 @@ class Select(SingleSelectBase):
             )
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        groups_provided = params.get('groups') is not None
+        if 'groups' in params:
+            params['options'] = self.options
         props = super()._process_param_change(params)
-        if groups_provided or 'options' in props and self.groups:
+        if 'options' in props and self.groups:
             groups: dict[str, list[str | tuple[str, str]]] = self.groups
             if (all(isinstance(values, dict) for values in groups.values()) is False
                and  all(isinstance(values, list) for values in groups.values()) is False):
@@ -302,32 +301,21 @@ class Select(SingleSelectBase):
                     'The values of the groups dictionary must be all of '
                     'the dictionary or the list type.'
                 )
-            labels, values = self.labels, self.values
-            unique = len(set(self.unicode_values)) == len(labels)
-            if groups:
-                if isinstance(next(iter(self.groups.values())), dict):
-                    if unique:
-                        options = {
-                            group: [(str(value), label) for label, value in subd.items()]
-                            for group, subd in groups.items()
-                        }
-                    else:
-                        options = {
-                            group: [str(v) for v in self.groups[group]]  # type: ignore
-                            for group in groups.keys()
-                        }
-                    props['options'] = options
+            if isinstance(next(iter(groups.values())), dict):
+                if len(set(self.unicode_values)) == len(self.labels):
+                    props['options'] = {
+                        group: [(str(value), label) for label, value in subd.items()]
+                        for group, subd in groups.items()
+                    }
                 else:
                     props['options'] = {
-                        group: [(str(value), str(value)) for value in values]
-                        for group, values in groups.items()
+                        group: [str(v) for v in subd] for group, subd in groups.items()
                     }
-            val = self.value
-            if values:
-                if not isIn(val, values):
-                    self.value = values[0]
             else:
-                self.value = None
+                props['options'] = {
+                    group: [(str(value), str(value)) for value in values]
+                    for group, values in groups.items()
+                }
         return props
 
     @property
@@ -497,7 +485,9 @@ class NestedSelect(CompositeWidget):
         """
         When options is changed, reflect changes on the select widgets.
         """
-        if self._uses_callable(self.options):
+        if self.options is None:
+            self._max_depth = len(self.levels) or 1
+        elif self._uses_callable(self.options):
             if not self.levels:
                 raise ValueError("levels must be specified if options is callable")
             self._max_depth = len(self.levels)
@@ -515,10 +505,7 @@ class NestedSelect(CompositeWidget):
 
         self._widgets = []
 
-        # use [] as default because it's the last level if options is None
-        options = (self.options or [])
-        if isinstance(self.options, dict):
-            options = self.options.copy()
+        options = {} if self.options is None else self.options
 
         for i in range(self._max_depth):
             if callable(options):
@@ -547,8 +534,7 @@ class NestedSelect(CompositeWidget):
             )
 
         self._composite[:] = [layout_type(*self._widgets, **layout_kwargs)]
-        if self.options is not None:
-            self.value = self._gather_values_from_widgets()
+        self.value = None if self.options is None else self._gather_values_from_widgets()
 
     def _collect_layoutable_kwargs(self):
         layout_params = [p for p in Layoutable.param if p != 'name']
@@ -589,7 +575,7 @@ class NestedSelect(CompositeWidget):
             # get by levels keys
             value = values.get(name)
 
-        if options_iterable and options and value not in options:
+        if options_iterable and options and not isIn(value, options):
             if value is not None and error:
                 raise ValueError(
                     f"Failed to set value {value!r} for level {name!r}, "
@@ -691,7 +677,7 @@ class NestedSelect(CompositeWidget):
 
         # must define these or else it gets mutated in the loop
         options = self.options if callable(self.options) else self.options.copy()
-        set_values = self.value.copy()
+        set_values = None if self.value is None else self.value.copy()
         original_values = self._gather_values_from_widgets()
 
         if set_values == original_values:
@@ -710,7 +696,7 @@ class NestedSelect(CompositeWidget):
                         curr_options = options
                     # values keyed by the widget label are accepted too
                     key = self._get_level_key(i)
-                    if key not in set_values:
+                    if set_values is not None and key not in set_values:
                         key = curr_select.label
                     curr_value = self._lookup_value(
                         i, curr_options, set_values,
@@ -721,12 +707,14 @@ class NestedSelect(CompositeWidget):
                         curr_select.param.update(
                             options=curr_options,
                             value=curr_value,
-                            visible=callable(curr_options) or len(curr_options) > 0
+                            visible=i == 0 or callable(curr_options) or len(curr_options) > 0
                         )
                     if curr_value is None:
                         break
                     if i < self._max_depth - 1:
                         options = options[curr_value]
+                if set_values is None:
+                    self.value = self._gather_values_from_widgets()
             except Exception:
                 # revert to original values if there is an error
                 # so it's not in a limbo state
@@ -772,6 +760,15 @@ class ColorMap(SingleSelectBase):
         # Let an explicit selection in the same update take precedence.
         self._internal_callbacks.append(self.param.watch(self._sync_options, 'options', precedence=1))
 
+    def clone(self, *objects: t.Any, **params: t.Any) -> Self:
+        # The value and its name must not be inherited separately.
+        if 'value' in params:
+            params.setdefault('value_name', None)
+        elif 'options' in params:
+            params['value'] = None
+            params.setdefault('value_name', self._selected_name(params['options']))
+        return super().clone(*objects, **params)
+
     @param.depends('value_name', watch=True, on_init=True)
     def _sync_value_name(self):
         if self.value_name and self.value_name in self.options:
@@ -783,15 +780,17 @@ class ColorMap(SingleSelectBase):
             idx = indexOf(self.value, self.values)
             self.value_name = self.labels[idx]
 
+    def _selected_name(self, options):
+        if self.value_name in options:
+            return self.value_name
+        try:
+            return list(options)[indexOf(self.value, list(options.values()))]
+        except ValueError:
+            return next(iter(options), None)
+
     def _sync_options(self, event):
-        items = self._items
-        name = self.value_name
-        if name not in items:
-            try:
-                name = self.labels[indexOf(self.value, self.values)]
-            except ValueError:
-                name = next(iter(items), None)
-        self.param.update(value_name=name, value=items.get(name))
+        name = self._selected_name(self.options)
+        self.param.update(value_name=name, value=self.options.get(name))
 
     def _process_param_change(self, params):
         if 'options' in params:
@@ -814,6 +813,12 @@ class ColorMap(SingleSelectBase):
             if self._property_mapping.get(p, False) is not None
         }
 
+    def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
+        params = super()._process_property_change(props)
+        if not self.options and params.get('value') == '':
+            params['value'] = None
+        return params
+
 
 class _MultiSelectBase(SingleSelectBase):
 
@@ -830,17 +835,36 @@ class _MultiSelectBase(SingleSelectBase):
 
     __abstract = True
 
+    def _selected_items(self, selection, labels):
+        if not selection:
+            return []
+        values = self.values
+        try:
+            # Stop at the first match for each value, even with duplicate options.
+            remaining = set(selection)
+            matches = {}
+            for value, label in zip(values, labels):
+                if value in remaining:
+                    matches[value] = label
+                    remaining.remove(value)
+                    if not remaining:
+                        break
+            return [(v, matches[v]) for v in selection if v in matches]
+        except TypeError:
+            # Options can be unhashable.
+            return [(v, labels[indexOf(v, values)]) for v in selection if isIn(v, values)]
+
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
         props = super(SingleSelectBase, self)._process_param_change(params)
-        labels, values = self.labels, self.values
-        if 'value' in props:
-            props['value'] = [labels[indexOf(v, values)] for v in props['value']
-                            if isIn(v, values)]
-
+        if 'value' not in props and 'options' not in props:
+            return props
+        labels = self.labels
+        selected = self._selected_items(props.get('value', self.value), labels)
         if 'options' in props:
             props['options'] = labels
-            if any(not isIn(v, values) for v in self.value):
-                self.value = [v for v in self.value if isIn(v, values)]
+            if len(selected) != len(self.value):
+                self.value = [v for v, _ in selected]
+        props['value'] = [label for _, label in selected]
         return props
 
     def _process_property_change(self, props: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -1055,16 +1079,6 @@ class AutocompleteInput(SingleSelectBase):
             except Exception:
                 return Widget._process_property_change(self, props)
         return super()._process_property_change(props)
-
-    def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
-        if 'value' in params and not self.restrict and not isIn(params['value'], self.values):
-            with param.parameterized.discard_events(self):
-                props = super()._process_param_change(params)
-                self.value = params['value']
-                props['value'] = '' if self.value is None else str(self.value)
-        else:
-            props = super()._process_param_change(params)
-        return props
 
 
 class _RadioGroupBase(SingleSelectBase):
@@ -1507,7 +1521,12 @@ class CrossSelector(CompositeWidget, MultiSelect):
         """
         self._selections[False] = []
         self._selections[True] = []
-        self._update_value()
+        values = self.values
+        value = [v for v in self.value if isIn(v, values)]
+        if self._restrict and len(value) != len(self.value):
+            self.value = value
+        else:
+            self._update_value()
 
     def _apply_filters(self):
         self._apply_query(False)

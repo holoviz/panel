@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from functools import lru_cache, partial
 from hashlib import file_digest
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, urlparse
 
 from bokeh.embed.bundle import extension_dirs
 from bokeh.server.asgi import BokehASGI, _ASGIWebSocketTransport
@@ -1180,10 +1180,11 @@ class PanelASGI(BokehASGI):
         if not await self._authenticate_http(request, send, head=head):
             return
         app_paths = list(self._core.applications)
-        if (redirect := index_redirect(app_paths, self._redirect_root)) is not None:
-            await self._redirect(request, send, urljoin(request.uri, redirect))
-            return
         prefix = request.root_path.rstrip('/') + self._core.prefix
+        if (redirect := index_redirect(app_paths, self._redirect_root)) is not None:
+            # The prefixed root may be requested without a trailing slash
+            await self._redirect(request, send, f'{prefix}{redirect[1:]}')
+            return
         page = render_index_page(app_paths, prefix, index=self._index, uri=request.uri)
         await self._respond(
             request, send, 200, page.encode(), 'text/html; charset=UTF-8', head=head

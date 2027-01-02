@@ -25,11 +25,11 @@ from panel.custom import JSComponent, _BundledJSComponent
 from panel.io.resources import (
     CDN_DIST, DIST_DIR, JS_RESOURCES, JS_VERSION, PANEL_DIR, Resources,
     bundle_resources, component_resource_path, get_resource_mode,
-    imported_stylesheet, module_tags, resolve_custom_path,
+    imported_stylesheet, loading_stylesheet, module_tags, resolve_custom_path,
     resolve_resource_cdn, resolve_stylesheet, set_resource_mode,
     stylesheet_scope,
 )
-from panel.io.server import server_html_page_for_session
+from panel.io.server import autoload_js_script, server_html_page_for_session
 from panel.io.state import set_curdoc, state
 from panel.layout import (
     FloatPanel, GridStack, Row, Swipe,
@@ -39,9 +39,9 @@ from panel.pane import (
     DeckGL, ECharts, Perspective, Vizzu, VTKVolume,
 )
 from panel.theme.native import Native
-from panel.util import edit_readonly
+from panel.util import classproperty, edit_readonly
 from panel.widgets import (
-    Button, FileDropper, Gauge, JSONEditor, Terminal,
+    Button, FileDropper, Gauge, JSONEditor, Progress, Terminal,
 )
 from panel.widgets.debugger import DebuggerButtons
 from panel.widgets.file_dropper import FILEPOND_PACKAGES
@@ -242,6 +242,35 @@ def test_resources_server():
         'static/js/bokeh-mathjax.min.js'
     ]
 
+def test_inline_bundle_css(tmp_path, monkeypatch):
+    css = tmp_path / 'widget.css'
+    css.write_text("""
+      @font-face { src: url('./one.woff2'), url( two.woff ); }
+      @font-face { src: url(../outside.woff), url(missing.woff), url(https://example.org/font.woff); }
+    """, encoding='utf-8')
+    (tmp_path / 'one.woff2').write_bytes(b'one')
+    (tmp_path / 'two.woff').write_bytes(b'two')
+
+    class StyledComponent(JSComponent):
+        _esm = 'export function render() {}'
+        _extension_name = 'test_inline_css'
+
+        @classproperty
+        def _bundle_css(cls):
+            if get_resource_mode() == 'inline':
+                return [str(css), str(css)]
+            return ['https://example.org/widget.css']
+
+    monkeypatch.setattr(StyledComponent, '_extension_name', None)
+    resources = Resources(mode='inline')
+    raw = ''.join(resources.css_raw)
+    assert raw.count('data:font/woff2;base64,b25l') == 1
+    assert raw.count('data:font/woff;base64,dHdv') == 1
+    assert 'url(../outside.woff), url(missing.woff), url(https://example.org/font.woff)' in raw
+    assert not any('widget.css' in url for url in resources.css_files)
+    assert 'https://example.org/widget.css' in Resources(mode='cdn').css_files
+
+
 def test_resources_config_css_files(document):
     resources = Resources(mode='cdn')
     with set_curdoc(document):
@@ -371,6 +400,30 @@ def test_no_bundle_preloads_for_inline_or_notebook(server_document, mode):
         Mock(document=server_document), Resources(mode=mode), 'App', token='test',
     )
     assert 'rel="preload"' not in html
+
+
+@pytest.mark.parametrize('rel_path', ['http://localhost:5006/proxy', ''])
+@pytest.mark.parametrize('mode', ['server', 'cdn'])
+def test_autoload_stylesheets_match_resource_mode(server_document, mode, rel_path):
+    with set_resource_mode(mode), set_curdoc(server_document):
+        state.rel_path = rel_path
+        server_document.add_root(Button().get_root(server_document))
+        root_url = 'http://localhost:5006/' if mode == 'server' else None
+        autoload_js_script(
+            server_document, Resources(mode=mode, root_url=root_url), 'token',
+            'element', '/app', 'http://localhost:5006/app', absolute=True
+        )
+        # Components rendered once the page is live use the same urls
+        server_document.add_root(Progress().get_root(server_document))
+
+    urls = {s.url for s in server_document.select({'type': ImportedStyleSheet})}
+    if mode == 'cdn':
+        dist_url = CDN_DIST
+    else:
+        dist_url = f"{rel_path or 'http://localhost:5006'}/static/extensions/panel/"
+    for css in ('button', 'progress'):
+        assert any(url.startswith(f'{dist_url}css/{css}.css') for url in urls)
+    assert all(url.startswith(dist_url) for url in urls)
 
 
 @pytest.mark.parametrize('autoreload', [False, True])
@@ -1042,3 +1095,11 @@ def test_imported_stylesheet_skips_stale_document_stylesheet(document):
         stylesheet = imported_stylesheet(url)
     assert stylesheet is not destroyed
     assert stylesheet.url == url
+
+
+def test_stylesheet_scope_without_document_hides_outer_scope(document):
+    with stylesheet_scope(document):
+        assert loading_stylesheet('a {}').css == 'a {}'
+        with stylesheet_scope(None):
+            assert loading_stylesheet('a {}') == 'a {}'
+        assert loading_stylesheet('a {}').css == 'a {}'

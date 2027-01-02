@@ -408,7 +408,7 @@ class ServableMixin:
     def _modify_doc(
         self,
         server_id: str | None,
-        title: str,
+        title: str | None,
         doc: Document,
         location: Location | bool | None
     ) -> Document:
@@ -931,6 +931,17 @@ class Renderable(param.Parameterized, MimeRenderMixin):
     def __repr__(self, depth: int = 0) -> str:
         return '{cls}({params})'.format(cls=type(self).__name__,
                                         params=', '.join(param_reprs(self)))
+
+    @property
+    def mounted_documents(self) -> frozenset[Document]:
+        """Live documents rendering this object, including as a child of another component.
+
+        A mount lasts from ``get_root`` to cleanup. It does not imply that
+        the component is visible or that the browser has finished rendering.
+        """
+        return frozenset(
+            view[2] for ref in self._models if (view := self._get_live_view(ref)) is not None
+        )
 
     def get_root(
         self, doc: Document | None = None, comm: Comm | None = None,

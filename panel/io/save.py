@@ -31,8 +31,8 @@ from ..config import config
 from .embed import embed_state
 from .model import add_to_doc
 from .resources import (
-    BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, Resources, bundle_resources,
-    dedupe_template_resources, set_resource_mode,
+    BASE_TEMPLATE, CDN_DIST, DEFAULT_TITLE, PANEL_DIR, Resources,
+    bundle_resources, dedupe_template_resources, set_resource_mode,
 )
 from .state import state
 
@@ -218,8 +218,12 @@ def file_html(
 
     from ..theme.base import design_template_variables
     template_variables = {
-        **design_template_variables(), **template_variables, 'dist_url': CDN_DIST
+        'theme_name': config.theme, **design_template_variables(), **template_variables, 'dist_url': CDN_DIST
     }
+    if resources.mode == 'inline' and template_variables.get('material_ui'):
+        theme_name = 'dark' if template_variables['theme_name'] == 'dark' else 'default'
+        theme_path = PANEL_DIR / 'theme' / 'css' / f'{theme_name}.css'
+        template_variables['inline_theme_css'] = theme_path.read_text(encoding='utf-8')
 
     with OutputDocumentFor(models_seq, apply_theme=theme, always_new=_always_new):
         (docs_json, render_items) = standalone_docs_json_and_render_items(

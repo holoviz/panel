@@ -124,6 +124,9 @@ def _unserializable_types(values: Iterable[t.Any]) -> set[type]:
     types = set()
     for tp in set(map(type, values)) - _SERIALIZABLE_TYPES:
         matches: Iterator[t.Any] = (v for v in values if type(v) is tp)
+        if tp is np.ndarray:
+            # Encoding numeric arrays, e.g. sparklines, is slow and always works
+            matches = (v for v in matches if v.dtype.kind not in 'biuf')
         try:
             if issubclass(tp, (list, tuple, set, dict)):
                 # Looking at the types of the items is faster than encoding them
@@ -390,7 +393,8 @@ class BaseTable(ReactiveData, Widget):
         The height of each table row.""")
 
     selection = param.List(default=[], item_type=int, doc="""
-        The currently selected rows of the table.""")
+        The currently selected rows, as integer positions in `value`
+        regardless of sorting, filtering and pagination.""")
 
     show_index = param.Boolean(default=True, doc="""
         Whether to show the index column.""")
@@ -814,7 +818,7 @@ class BaseTable(ReactiveData, Widget):
         self._data = {k: _convert_datetime_array_ignore_list(v) for k, v in data.items()}
 
     @updating
-    def _update_cds(self, *events: param.parameterized.Event):
+    def _sync_cds(self, *events: param.parameterized.Event):
         self._refresh_data(*events)
         named_events = {e.name: e for e in events}
         msg = {'data': self._data}
@@ -925,7 +929,7 @@ class BaseTable(ReactiveData, Widget):
                 try:
                     min(col.dropna(), default=None)
                     return col
-                except TypeError:
+                except (TypeError, ValueError):
                     # Values without an order, e.g. Enum members, sort by their text
                     col = _displayed_text(col, types)
             # Check before fillna, which makes e.g. dates look like mixed text
@@ -2035,7 +2039,9 @@ class Tabulator(BaseTable):
     frozen_columns = param.ClassSelector(class_=(list, dict), default=[], nested_refs=True, doc="""
         One of:
         - List indicating the columns to freeze. The column(s) may be
-        selected by name or index.
+        selected by column name, by the name of a DataFrame index (level),
+        which is 'index' if it has no name, or by integer position in the
+        table, where the DataFrame index columns are counted first.
         - Dict indicating columns to freeze as keys and their freeze location
         as values, freeze location is either 'right' or 'left'.""")
 
@@ -2179,10 +2185,11 @@ class Tabulator(BaseTable):
     ]
 
     _config_params: t.ClassVar[list[str]] = [
-        'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable'
+        'frozen_columns', 'groups', 'header_align', 'header_tooltips', 'hierarchical',
+        'row_content', 'selectable', 'sortable', 'title_formatters'
     ]
 
-    _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
+    _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params + ['text_align']
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
     _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'theme')
@@ -2337,6 +2344,7 @@ class Tabulator(BaseTable):
             iloc = _get_iloc(self.value.index, idx)
             self._validate_iloc(idx, iloc)
             event.row = iloc
+            event.index = idx
         else:
             event.row = idx
         columns = column_names(self.value)
@@ -2448,6 +2456,10 @@ class Tabulator(BaseTable):
                 # If no tabulator editor/formatter was changed we can skip
                 # update to config
                 return
+        if event.name in ('value', 'show_index'):
+            model.indexes = self.indexes
+        elif event.name == 'selectable':
+            model.select_mode = self._get_select_mode()
         model.configuration = self._get_configuration(model.columns)
         if event.name == 'value':
             model.editable = not self.disabled and not (
@@ -2588,6 +2600,11 @@ class Tabulator(BaseTable):
                 p for p in s if p[0] != 'width'
             ]
         return {'id': uuid.uuid4().hex, 'data': styles}
+
+    def _get_select_mode(self):
+        if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
+            return 'checkbox'
+        return self.selectable
 
     def _get_selectable(self):
         if self.value is None or self.selectable_rows is None:
@@ -2778,7 +2795,7 @@ class Tabulator(BaseTable):
             return
         super()._stream(stream, rollover)
         self._update_style()
-        self._update_selectable()
+        self._update_selectable_rows()
         self._update_children()
 
     def stream(self, stream_value, rollover=None, reset_index=True, follow=True):
@@ -2861,7 +2878,7 @@ class Tabulator(BaseTable):
             return
         super()._patch(patch)
         self._update_style()
-        self._update_selectable()
+        self._update_selectable_rows()
 
     def _update_cds(self, *events):
         if any(e.obj is self and e.name == 'filters' for e in events):
@@ -2896,9 +2913,9 @@ class Tabulator(BaseTable):
         self._sync_locked_columns()
         self._update_selected()
         self._update_style(recompute)
-        self._update_selectable()
+        self._update_selectable_rows()
 
-    def _update_selectable(self):
+    def _update_selectable_rows(self):
         selectable = self._get_selectable()
         for ref, (model, _) in self._models.copy().items():
             self._apply_update([], {'selectable_rows': selectable}, model, ref)
@@ -3069,10 +3086,7 @@ class Tabulator(BaseTable):
             page_size = self.page_size or self.initial_page_size
             properties['max_page'] = self._max_page(length, page_size)
             properties['row_count'] = length
-        if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
-            properties['select_mode'] = 'checkbox'
-        else:
-            properties['select_mode'] = self.selectable
+        properties['select_mode'] = self._get_select_mode()
         return properties
 
     def _process_param_change(self, params):
@@ -3198,8 +3212,31 @@ class Tabulator(BaseTable):
             fspec['headerFilterPlaceholder'] = filter_placeholder
         return fspec
 
+    def _resolve_frozen_columns(self, fields: list[str]) -> dict[t.Any, str]:
+        """
+        Maps the frozen columns to the side they are frozen on. Integers
+        which are not a column name are positions in the unfrozen table.
+        """
+        if isinstance(self.frozen_columns, dict):
+            frozen_columns = self.frozen_columns
+        else:
+            frozen_columns = dict.fromkeys(self.frozen_columns, 'left')
+        names = {self._renamed_cols.get(field, field): field for field in fields}
+        frozen = {}
+        for col, side in frozen_columns.items():
+            if side not in ('left', 'right'):
+                continue
+            if isinstance(col, int):
+                if col in names:
+                    col = names[col]
+                elif -len(fields) <= col < len(fields):
+                    col = fields[col]
+                else:
+                    continue
+            frozen[col] = side
+        return frozen
+
     def _config_columns(self, column_objs: list[TabulatorColumn]) -> Sequence[ColumnSpec | GroupSpec]:
-        column_objs = list(column_objs)
         groups: dict[str, GroupSpec] = {}
         columns: Sequence[ColumnSpec | GroupSpec] = []
         selectable = self.selectable
@@ -3217,31 +3254,20 @@ class Tabulator(BaseTable):
                 "frozen": True,
                 "width": 40,
             })
+        frozen = self._resolve_frozen_columns([str(col.field) for col in column_objs])
         if isinstance(self.frozen_columns, dict):
-            left_frozen_columns = [col for col in column_objs if
-                                   self.frozen_columns.get(col.field, self.frozen_columns.get(column_objs.index(col))) == "left"]
-            right_frozen_columns = [col for col in column_objs if
-                                    self.frozen_columns.get(col.field, self.frozen_columns.get(column_objs.index(col))) == "right"]
-            non_frozen_columns = [col for col in column_objs if
-                                  col.field not in self.frozen_columns and column_objs.index(col) not in self.frozen_columns]
-            ordered_columns = left_frozen_columns + non_frozen_columns + right_frozen_columns
+            left = [col for col in column_objs if frozen.get(col.field) == 'left']
         else:
-            ordered_columns = []
-            for col in self.frozen_columns:
-                if isinstance(col, int):
-                    ordered_columns.append(column_objs.pop(col))
-                else:
-                    cols = [c for c in column_objs if c.field == col]
-                    if cols:
-                        ordered_columns.append(cols[0])
-                        column_objs.remove(cols[0])
-            ordered_columns += column_objs
+            by_field = {col.field: col for col in column_objs}
+            left = [by_field[field] for field in frozen if field in by_field]
+        right = [col for col in column_objs if frozen.get(col.field) == 'right']
+        ordered_columns = left + [col for col in column_objs if col.field not in frozen] + right
 
         grouping = {
             group: [str(gc) for gc in group_cols]
             for group, group_cols in self.groups.items()
         }
-        for i, column in enumerate(ordered_columns):
+        for column in ordered_columns:
             field = str(column.field)
             index = self._renamed_cols[field]
             matching_groups = [
@@ -3296,6 +3322,10 @@ class Tabulator(BaseTable):
                     kind = self.value.index.get_level_values(self.indexes.index(field)).dtype.kind
             elif has_index(self.value):
                 kind = self.value.dtypes[index].kind
+                if kind == 'O':
+                    import pandas as pd
+                    if pd.api.types.infer_dtype(self.value[index], skipna=True) == 'decimal':
+                        kind = 'f' # Sent as text, but sorted as numbers
             else:
                 kind = dtype_kind(to_narwhals(self.value).schema[index])
             if kind == 'M':
@@ -3328,7 +3358,7 @@ class Tabulator(BaseTable):
                 if col_dict.get('editorParams', {}).get('values', False) is True:
                     del col_dict['editorParams']['values']
                     col_dict['editorParams']['valuesLookup'] = True
-            if index in self.frozen_columns or field in self.frozen_columns or i in self.frozen_columns:
+            if index in frozen or field in frozen:
                 if index != field and field in self.frozen_columns:
                     msg = f"The {index} format should be preferred over the {field}."
                     warn(msg, DeprecationWarning)
@@ -3450,7 +3480,8 @@ class Tabulator(BaseTable):
         Register a callback to be executed when a cell is edited.
         Whenever a cell is edited on_edit callbacks are called with
         a TableEditEvent as the first argument containing the column,
-        row and value of the edited cell.
+        row, index, value and old value of the edited cell, where row
+        is the integer position in `value` and index the index label.
 
         Parameters
         ----------
@@ -3462,8 +3493,9 @@ class Tabulator(BaseTable):
     def on_click(self, callback: Callable[[CellClickEvent], None], column: str | None = None):
         """
         Register a callback to be executed when any cell is clicked.
-        The callback is given a CellClickEvent declaring the column
-        and row of the cell that was clicked.
+        The callback is given a CellClickEvent declaring the column,
+        row, index and value of the cell that was clicked, where row is
+        the integer position in `value` and index the index label.
 
         Parameters
         ----------
