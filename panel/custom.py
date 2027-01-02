@@ -214,8 +214,8 @@ def _bundle_hash(bundle_path: str) -> str:
 class _ESMSubscriptions:
 
     def __init__(self, doc: Document, root: Model, comm: Comm | None):
-        self.doc = doc
-        self.root = root
+        self.doc: Document | None = doc
+        self.root: Model | None = root
         self.comm = comm
         # Tasks and threads started during a render inherit its batch, but must not add to it.
         self.thread: int | None = threading.get_ident()
@@ -231,36 +231,45 @@ class _ESMSubscriptions:
             self.groups[properties].append((component, model, data, callbacks, events))
 
     def close(self):
-        self.thread = None
-        self.register()
+        with self.lock:
+            self.thread = None
+            try:
+                self.register()
+            finally:
+                # A task started during the render keeps its context, and with it this batch.
+                self.doc = self.root = self.comm = None
 
     def register(self):
         with self.lock:
-            self._register()
+            groups, self.groups = self.groups, defaultdict(list)
+            entries = [(names, *entry) for names, group in groups.items() for entry in group]
+            try:
+                for names, component, model, data, callbacks, events in entries:
+                    self._link(names, component, callbacks, events)
+                    self._restore(model, data, callbacks, events)
+            finally:
+                for _, _, model, data, callbacks, events in entries:
+                    self._restore(model, data, callbacks, events)
 
-    def _register(self):
-        doc, ref, comm = self.doc, self.root.id, self.comm
-        groups, self.groups = self.groups, defaultdict(list)
-        pending = []
-        # Restore every registry before anything can fail or look one up.
-        for properties, group in groups.items():
-            for component, model, data, callbacks, events in group:
-                # Cleanup or an extension may have replaced either registry during render.
-                linked = data.__dict__.setdefault('_callbacks', callbacks) is callbacks
-                subscribed = model.__dict__.setdefault('_event_callbacks', events) is events
-                model.__dict__.pop('_pending_subscriptions', None)
-                data.__dict__.pop('_pending_subscriptions', None)
-                pending.append((component, properties if linked else (), callbacks, events if subscribed else None))
-        for component, properties, callbacks, events in pending:
-            if properties:
-                if comm:
-                    change = partial(component._comm_change, doc, ref, comm, None)
-                else:
-                    change = partial(component._server_change, doc, ref, None)
-                callbacks.update({name: [change] for name in properties})
-            if events is not None:
-                event = partial(component._comm_event if comm else component._server_event, doc)
-                events.update(dom_event=[event], data_event=[event])
+    def _link(self, names, component, callbacks, events):
+        doc, comm = self.doc, self.comm
+        if names:
+            if comm:
+                change = partial(component._comm_change, doc, self.root.id, comm, None)
+            else:
+                change = partial(component._server_change, doc, self.root.id, None)
+            callbacks.update({name: [change] for name in names})
+        event = partial(component._comm_event if comm else component._server_event, doc)
+        events.update(dom_event=[event], data_event=[event])
+
+    def _restore(self, model, data, callbacks, events):
+        if model.__dict__.get('_pending_subscriptions') is not self:
+            return
+        # Cleanup or an extension may have replaced either registry during render.
+        data.__dict__.setdefault('_callbacks', callbacks)
+        model.__dict__.setdefault('_event_callbacks', events)
+        data.__dict__.pop('_pending_subscriptions', None)
+        model.__dict__.pop('_pending_subscriptions', None)
 
 
 # The batch belongs to the render that started it, since another thread may render into the same root.

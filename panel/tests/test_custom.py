@@ -1068,6 +1068,8 @@ def test_esm_rendered_later_in_a_copied_context_is_registered(document):
 
     root = ReactWithChildren(items=[Copying()]).get_root(document)
     late = ESMWithDefaults()
+    batch = contexts[0].run(_ESM_SUBSCRIPTIONS.get)
+    assert batch.doc is batch.root is None
     model = contexts[0].run(late._get_model, document, root, root, None)
     assert '_pending_subscriptions' not in vars(model.data)
     model.data.value = 9
@@ -1092,6 +1094,21 @@ def test_esm_rendered_by_a_worker_in_a_copied_context_has_its_own_batch(document
     ReactWithChildren(items=[Recording(), Offloading()]).get_root(document)
     assert None not in batches
     assert batches[0] is not batches[1]
+
+
+def test_esm_callbacks_are_never_visible_before_they_are_registered(document):
+    seen = []
+
+    class Watching(ESMWithDefaults):
+        def __getattribute__(self, name):
+            if name == '_server_change':
+                models = [model.data for child in children for model, _ in child._models.values()]
+                seen.extend('_callbacks' not in vars(data) or len(data._callbacks) > 0 for data in models)
+            return super().__getattribute__(name)
+
+    children = [Watching(), Watching()]
+    ReactWithChildren(items=children).get_root(document)
+    assert seen and all(seen)
 
 
 def test_esm_pending_callbacks_wait_for_another_thread_to_register(document):
