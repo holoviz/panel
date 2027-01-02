@@ -36,6 +36,7 @@ from bokeh.core.property.descriptors import UnsetValueError
 from bokeh.model import DataModel
 from bokeh.model.util import visit_value_and_its_immediate_references
 from bokeh.models import ColumnDataSource, ImportedStyleSheet, InlineStyleSheet
+from bokeh.util.serialization import convert_datetime_array
 from packaging.version import Version
 from param.parameterized import (
     ParameterizedMetaclass, Watcher, _syncing, iscoroutinefunction,
@@ -1950,11 +1951,24 @@ class ReactiveData(SyncableData):
             converted = values.astype(dtype)  # type: ignore
         return values if converted is None else converted
 
+    @staticmethod
+    def _object_edit_context(visible: pd.Series, column: pd.Series) -> pd.Series:
+        # Only borrow a date type from hidden rows if the page is empty and the type is unambiguous.
+        if len(visible) == len(column) or not visible.isna().all():
+            return visible
+        present = column.dropna()
+        if all(isinstance(v, dt.datetime) for v in present) or all(type(v) is dt.date for v in present):
+            return column
+        return visible
+
+    def _get_edit_data(self) -> tuple[TData, DataDict]:
+        return self._get_data()
+
     def _process_data(self, data: Mapping[str, list | dict[int, t.Any] | np.ndarray]) -> None:
         if self._updating:
             return
         # Get old data to compare to
-        old_raw, old_data = self._get_data()
+        old_raw, old_data = self._get_edit_data()
         # The pre-edit state reported on the value event and on Tabulator's
         # table-edit event must be the unprocessed data, so a separate snapshot
         # is only needed when old_raw was filtered, sorted or paginated.
@@ -1963,11 +1977,12 @@ class ReactiveData(SyncableData):
         old_raw = copy_data(old_raw)
         self._old_value = old_value = old_raw if raw_is_value else copy_data(value)
         indexless = is_indexless(old_raw)
+        pandas_like = has_index(old_raw)
         columns = [col for col in column_names(old_raw) if col != ROW_INDEX]
 
         updated = False
-        for col, values in data.items():
-            col = self._renamed_cols.get(col, col)
+        for field, values in data.items():
+            col = self._renamed_cols.get(field, field)
             if col in self.indexes or col not in columns:
                 continue
             if isinstance(values, dict):
@@ -1975,24 +1990,43 @@ class ReactiveData(SyncableData):
                 values = [v for _, v in sorted_values]
             values = np.asarray(values)
             old_col: t.Any = column_to_numpy(old_raw, col) if indexless else old_raw[col]
-            pandas_like = has_index(old_raw)
-            if (
-                pandas_like and values.dtype.kind == 'f' and
-                getattr(old_col.dtype, 'kind', None) in ('i', 'u') and
-                not isinstance(old_col.dtype, np.dtype) and len(old_col) == len(values)
-            ):
-                # The client holds nullable integers as float64, which loses
-                # precision above 2**53, so only entries that changed are
-                # taken from the client and the rest keep their exact value.
-                old_float = old_col.to_numpy(dtype='float64', na_value=np.nan)
-                changed = ~((old_float == values) | (np.isnan(old_float) & np.isnan(values)))
-                if not changed.any():
-                    continue
-                converted: t.Any = old_col.copy()
-                converted[changed] = self._convert_column(values[changed], old_col[changed])
-                converted = converted.values
+            changed = None
+            if pandas_like and field in old_data and len(old_data[field]) == len(values) == len(old_col):
+                import pandas as pd
+
+                # Compare client representations, but retain exact values outside the edit.
+                previous = np.asarray(old_data[field])
+                if previous.dtype.kind == 'M' and values.dtype.kind in 'if':
+                    previous = previous.astype('datetime64[ms]')
+                    previous = np.where(np.isnat(previous), np.nan, previous.astype('int64'))
+                elif previous.dtype.kind == 'O' and values.dtype.kind in 'if':
+                    previous = convert_datetime_array(previous)
+                try:
+                    before, after = pd.Series(previous), pd.Series(values)
+                    equal = (
+                        before.eq(after).to_numpy(dtype=bool, na_value=False) |
+                        (before.isna() & after.isna()).to_numpy(dtype=bool)
+                    )
+                    changed = ~equal
+                except Exception:
+                    changed = None
+            if changed is not None and not changed.any():
+                continue
+            object_col = pandas_like and old_col.dtype.kind == 'O'
+            context = self._object_edit_context(old_col, old_value[col]) if object_col else old_col
+            if changed is not None and getattr(old_col.dtype, 'kind', None) not in ('S', 'U'):
+                try:
+                    edits = self._convert_column(values[changed], context if object_col else old_col[changed])
+                    if isinstance(old_col.dtype, pd.DatetimeTZDtype):
+                        if values.dtype.kind == 'M':
+                            edits = pd.to_datetime(edits, utc=True).tz_convert(old_col.dtype.tz)
+                        edits = pd.Series(edits, dtype=old_col.dtype).array
+                    converted: t.Any = old_col.array.copy()
+                    converted[changed] = edits
+                except (TypeError, ValueError):
+                    converted = self._convert_column(values, context)
             else:
-                converted = self._convert_column(values, old_col)
+                converted = self._convert_column(values, context)
 
             isequal = None
             if not isinstance(old_raw, dict) and isinstance(converted, np.ndarray):
