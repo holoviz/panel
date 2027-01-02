@@ -25,6 +25,7 @@ import typing as t
 
 from html import escape
 from math import pi
+from string import Formatter
 
 import numpy as np
 import param
@@ -60,6 +61,19 @@ except ImportError:
 RED   = "#d9534f"
 GREEN = "#5cb85c"
 BLUE  = "#428bca"
+
+
+class _NaNFormatter(Formatter):
+    """
+    Replaces nan in the formatted value but not in the text around it.
+    """
+
+    def __init__(self, nan_format: str):
+        self._nan_format = nan_format
+
+    def format_field(self, value: t.Any, format_spec: str) -> str:
+        return super().format_field(value, format_spec).replace('nan', self._nan_format)
+
 
 class Indicator(Widget):
     """
@@ -412,7 +426,7 @@ class Number(ValueIndicator):
                 color = clr
         if value is None:
             value = float('nan')
-        value = format.format(value=value).replace('nan', nan_format)
+        value = _NaNFormatter(nan_format).format(format, value=value)
         text = f'<div style="font-size: {font_size}; color: {color}">{value}</div>'
         if self.label:
             title_font_size = props.pop('title_size', self.title_size)
@@ -714,7 +728,7 @@ class Dial(ValueIndicator):
             'hub_radius': np.array([max(0.05, needle_base*0.7)])
         }
 
-        value = self.format.format(value=value).replace('nan', self.nan_format)
+        value = _NaNFormatter(self.nan_format).format(self.format, value=value)
         min_value = self.format.format(value=vmin)
         max_value = self.format.format(value=vmax)
         (tminx, tminy, tmin_align), (tmaxx, tmaxy, tmax_align) = self._tick_anchors(start, end)
@@ -991,7 +1005,7 @@ class LinearGauge(ValueIndicator):
             colors.append(color)
             values.append(val)
             prev = val
-        formatted = self.format.format(value=value).replace('nan', self.nan_format)
+        formatted = _NaNFormatter(self.nan_format).format(self.format, value=value)
         return (
             {'y0': values[:-1], 'y1': values[1:], 'color': colors},
             {'y': [value], 'text': [formatted]}
@@ -1220,9 +1234,9 @@ class Trend(SyncableData, Indicator):
         processed = ColumnDataSource.from_df(self.data)
         if (
             self.plot_x in getattr(self.data, 'columns', []) and
-            getattr(self.data[self.plot_x].dtype, 'kind', None) == 'M'
+            (x := np.asarray(processed[self.plot_x])).dtype.kind == 'M'
         ):
-            x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
+            x_ns = x.astype(np.int64)
             diffs = np.diff(x_ns)
             positive_diffs = diffs[diffs > 0]
             min_diff = positive_diffs.min() if len(positive_diffs) else 1
@@ -1284,7 +1298,12 @@ class Trend(SyncableData, Indicator):
         if 'value_change' in props and props['value_change'] == 'auto':
             if len(ys) > 1:
                 y1, y2 = self._data.get(self.plot_y)[-2:]
-                props['value_change'] = 0 if y1 == 0 else (y2/y1 - 1)
+                if y1 == 0:
+                    props['value_change'] = 0
+                elif y1 < 0:
+                    props['value_change'] = 1 - y2/y1
+                else:
+                    props['value_change'] = y2/y1 - 1
             else:
                 props['value_change'] = 0
         return props

@@ -46,6 +46,21 @@ def test_trend_date_range_x_axis(document, comm):
     assert model.value == 110
 
 
+@pytest.mark.parametrize('tz', ['UTC', 'US/Eastern'])
+def test_trend_timezone_aware_datetime(document, comm, tz):
+    data = pd.DataFrame({
+        "Date": pd.date_range(start="2020-01-01", periods=5, freq="D", tz=tz),
+        "Sales": [100, 120, 150, 130, 110],
+    })
+
+    trend = Trend(data=data, plot_x="Date", plot_y="Sales")
+    model = trend.get_root(document, comm)
+
+    x_data = model.source.data["Date"]
+    np.testing.assert_array_equal(x_data, [0.0, 1.0, 2.0, 3.0, 4.0])
+    assert model.value == 110
+
+
 def test_trend_datetime_with_non_default_index(document, comm):
     data = pd.DataFrame(
         {

@@ -13,12 +13,27 @@ from bokeh.models import CustomJS, Div
 
 from panel import Row
 from panel.config import config
+from panel.custom import JSComponent
 from panel.io.embed import always_changed, embed_state
 from panel.pane import Str
 from panel.param import Param
 from panel.widgets import (
     Checkbox, EditableFloatSlider, FloatSlider, IntSlider, Select, StaticText,
 )
+
+
+def test_embed_skips_inherited_native_state_on_esm_widgets(document, comm):
+    class ESMSelect(JSComponent, Select):
+        _esm = 'export function render() {}'
+
+    select = ESMSelect(options=['A', 'B'])
+    target = Str('A')
+    select.param.watch(lambda event: setattr(target, 'object', event.new), 'value')
+    layout = Row(select, target)
+    with config.set(embed=True):
+        model = layout.get_root(document, comm)
+    embed_state(layout, model, document)
+    assert document.roots == [model]
 
 
 def test_embed_param_jslink(document, comm):
@@ -175,6 +190,20 @@ def test_embed_float_slider_default_value(document, comm):
     layout, state = document.roots
     assert set(state.state) == {0, 1, 2}
     assert layout.children[0].children[1].value == 1
+
+def test_embed_int_slider_default_value_within_bounds(document, comm):
+    slider = IntSlider(start=0, end=5, value=0)
+    string = Str()
+    def link(target, event):
+        target.object = event.new
+    slider.link(string, callbacks={'value': link})
+    panel = Row(slider, string)
+    with config.set(embed=True):
+        model = panel.get_root(document, comm)
+    embed_state(panel, model, document)
+    layout, state = document.roots
+    assert set(state.state) == {0, 1, 2}
+    assert layout.children[0].children[1].end == 2
 
 def test_embed_editable_float_slider_default_value(document, comm):
     slider = EditableFloatSlider(start=0, end=7.2, value=3.6)

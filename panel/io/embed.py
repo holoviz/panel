@@ -246,6 +246,7 @@ def embed_state(panel, model, doc, max_states=1000, max_opts=3,
     from tqdm import tqdm
 
     from ..config import config
+    from ..custom import ReactiveESM
     from ..layout import Panel
     from ..links import Link
     from ..models.state import State
@@ -256,7 +257,7 @@ def embed_state(panel, model, doc, max_states=1000, max_opts=3,
     if isinstance(panel, PaneBase) and ref in panel.layout._models:
         panel = panel.layout
 
-    if not isinstance(panel, Panel):
+    if not isinstance(panel, (Panel, ReactiveESM)):
         add_to_doc(model, doc)
         return
     _, _, _, comm = state._views[ref]
@@ -264,7 +265,8 @@ def embed_state(panel, model, doc, max_states=1000, max_opts=3,
     model.tags.append('embedded')
 
     def is_embeddable(object):
-        if not isinstance(object, Widget) or object.disabled:
+        # ESM widgets store values on a DataModel, even if they inherit a native widget type.
+        if not isinstance(object, Widget) or isinstance(object, ReactiveESM) or object.disabled:
             return False
         if isinstance(object, DiscreteSlider):
             return ref in object._composite[1]._models

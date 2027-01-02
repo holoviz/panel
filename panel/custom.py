@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import importlib
 import inspect
@@ -27,8 +26,8 @@ from .io.document import freeze_doc, hold
 from .io.model import apply_changes_without_dispatch
 from .io.resource_spec import resource_spec
 from .io.resources import (
-    CDN_DIST, DIST_DIR, component_resource_path, get_resource_mode,
-    notebook_extension_url,
+    CDN_DIST, DIST_DIR, _inline_bundle_file, component_resource_path,
+    get_resource_mode, notebook_extension_url,
 )
 from .io.state import state
 from .io.watcher import get_path_watcher
@@ -105,11 +104,6 @@ def _read_esm_source(path: pathlib.Path) -> str:
     source = textwrap.dedent(path.read_text(encoding='utf-8'))
     _ESM_SOURCES[key] = (mtime, source)
     return source
-
-
-@lru_cache(maxsize=16)
-def _inline_bundle_file(path: pathlib.Path, mime: str, mtime_ns: int) -> str:
-    return f'data:{mime};base64,{base64.b64encode(path.read_bytes()).decode("ascii")}'
 
 
 def _is_external(key: str, externals: list[str] | set[str]) -> bool:

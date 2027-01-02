@@ -238,7 +238,6 @@ export class CommManager extends Model {
     const metadata = msg.metadata
     const buffers = msg.buffers
     const content = msg.content.data
-    const plot_id = this.plot_id
     if ((metadata.msg_type == "Ready")) {
       if (metadata.content) {
         // eslint-disable-next-line no-console
@@ -246,18 +245,8 @@ export class CommManager extends Model {
       } else if (metadata.msg_type == "Error") {
         console.warn("Python failed with the following traceback:", metadata.traceback)
       }
-    } else if (plot_id != null) {
-      let plot = null
-      if ((plot_id in this.ns.plot_index) && (this.ns.plot_index[plot_id] != null)) {
-        plot = this.ns.plot_index[plot_id]
-      } else if (((window as any).Bokeh !== undefined) && (plot_id in (window as any).Bokeh.index)) {
-        plot = (window as any).Bokeh.index[plot_id]
-      }
-
-      if (plot == null) {
-        return
-      }
-
+    } else if (this.plot_id != null && this.document != null) {
+      // A comm can open before an asynchronous root view enters Bokeh.index.
       if (content.length) {
         this._receiver.consume(content)
       } else if ((buffers != undefined) && (buffers.length > 0)) {
@@ -267,7 +256,7 @@ export class CommManager extends Model {
       }
 
       const comm_msg = this._receiver.message
-      if ((comm_msg != null) && (Object.keys(comm_msg.content as Patch).length > 0) && this.document != null) {
+      if ((comm_msg != null) && (Object.keys(comm_msg.content as Patch).length > 0)) {
         const patch = comm_msg.content as Patch
         this.document.apply_json_patch(patch, comm_msg.buffers)
       }

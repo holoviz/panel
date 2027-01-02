@@ -780,6 +780,26 @@ def test_datetime_input_one_sided_bounds(bounds, value, message):
         DatetimeInput(value=value, **bounds)
 
 
+def test_datetime_input_format_updates_text(document, comm):
+    dt_input = DatetimeInput(value=datetime(2018, 1, 2))
+    widget = dt_input.get_root(document, comm=comm)
+
+    dt_input.format = '%d/%m/%Y'
+
+    assert widget.value == '02/01/2018'
+    assert dt_input.value == datetime(2018, 1, 2)
+
+
+def test_datetime_input_format_updates_text_without_value(document, comm):
+    dt_input = DatetimeInput()
+    widget = dt_input.get_root(document, comm=comm)
+
+    dt_input.format = '%d/%m/%Y'
+
+    assert widget.value == ''
+    assert dt_input.value is None
+
+
 def test_datetime_range_input(document, comm):
     dt_input = DatetimeRangeInput(
         value=(datetime(2018, 1, 1), datetime(2018, 1, 3)),
