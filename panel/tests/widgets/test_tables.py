@@ -569,8 +569,9 @@ def test_tabulator_patch_unserializable_values(document, comm, patch, text):
     assert editor_types(model) == {'index': 'CellEditor', 'col': 'CellEditor', 'other': 'StringEditor'}
 
 
-def test_tabulator_replaced_value_updates_read_only_columns(document, comm):
-    table = Tabulator(pd.DataFrame({'price': [1.5, 2.5]}))
+@pytest.mark.parametrize('widget', [DataFrame, Tabulator])
+def test_table_replaced_value_updates_read_only_columns(document, comm, widget):
+    table = widget(pd.DataFrame({'price': [1.5, 2.5]}))
     model = table.get_root(document, comm)
 
     with warns_displayed_as_text('price'):

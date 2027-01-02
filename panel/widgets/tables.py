@@ -615,7 +615,6 @@ class BaseTable(ReactiveData, Widget):
         return col_names
 
     def _get_columns(self) -> list[TableColumn]:
-        self._locked_columns = self._text_columns
         if self.value is None:
             return []
 
@@ -633,6 +632,7 @@ class BaseTable(ReactiveData, Widget):
         return len({(level.dtype.kind, isdatetime(level.values)) for level in levels}) > 1
 
     def _get_column_definitions(self, col_names: list[str], df: pd.DataFrame) -> list[TableColumn]:
+        self._locked_columns = self._text_columns
         indexes = self.indexes
         columns = []
         mixed_index = self._mixed_index
