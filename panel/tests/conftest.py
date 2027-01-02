@@ -34,6 +34,7 @@ from pyviz_comms import Comm
 from panel import config, serve
 from panel.config import panel_extension
 from panel.io.compile import check_cli_tool
+from panel.io.logging import panel_logger
 from panel.io.reload import (
     _local_modules, _modules, _watched_files, async_file_watcher, watch,
 )
@@ -387,6 +388,18 @@ def _serve_cached(route, remote_requests, cache_dir):
             _write_remote_cache(cache_dir, url, *_REMOTE_RESPONSES[url])
     status, headers, body = _REMOTE_RESPONSES[url]
     route.fulfill(status=status, headers=headers, body=body)
+
+
+@pytest.fixture
+def caplog(caplog):
+    # Panel's logger does not propagate, and pytest only captures such
+    # loggers itself since 9.1.
+    if caplog.handler in panel_logger.handlers:
+        yield caplog
+        return
+    panel_logger.addHandler(caplog.handler)
+    yield caplog
+    panel_logger.removeHandler(caplog.handler)
 
 
 @pytest.fixture
@@ -780,6 +793,11 @@ def no_jupyter_endpoint(monkeypatch):
 @pytest.fixture
 def jupyter_endpoint(monkeypatch):
     monkeypatch.setenv(JUPYTER_ENDPOINT_ENV, '1')
+
+@pytest.fixture(autouse=True)
+def resource_mode(monkeypatch):
+    # Bundling the resources of a page sets the mode for the whole process.
+    monkeypatch.setattr('panel.io.resources.RESOURCE_MODE', 'server')
 
 @pytest.fixture(autouse=True)
 def cache_cleanup():

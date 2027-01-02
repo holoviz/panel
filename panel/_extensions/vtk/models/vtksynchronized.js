@@ -33,7 +33,7 @@ class VTKSynchronizedView extends VTKBaseView {
 
   _expose_model_api() {
     super._expose_model_api()
-    const bk_model = this.view.model
+    const {bk_model} = this
     if (bk_model.outline == null) {
       // Used by JS callbacks to display the bounding box of a selected actor
       bk_model.outline = vtkOutlineFilter.newInstance()

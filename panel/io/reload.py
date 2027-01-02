@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import fnmatch
 import importlib.util
 import logging
@@ -8,7 +9,7 @@ import sys
 import types
 import warnings
 
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 
 from bokeh.application.handlers import CodeHandler
 
@@ -116,18 +117,56 @@ def watched_modules():
         files.append(path)
     return module_paths, files
 
+def _watcher_unavailable(exc):
+    if isinstance(exc, ExceptionGroup):
+        return all(_watcher_unavailable(error) for error in exc.exceptions)
+    if not isinstance(exc, (OSError, RuntimeError)):
+        return False
+    if isinstance(exc, OSError) and exc.errno is not None:
+        return exc.errno in (errno.EMFILE, errno.ENFILE, errno.ENOSPC)
+    # watchfiles wraps native startup errors and can omit errno for inotify limits.
+    message = str(exc).lower()
+    return any(reason in message for reason in (
+        'error creating recommended watcher', 'error creating poll watcher',
+        'error creating fallback poll watcher', 'os file watch limit reached',
+        'maxfileswatch', 'too many open files',
+    ))
+
 async def async_file_watcher(stop_event=None):
-    while True:
-        module_paths, files = watched_modules()
+    stop_event = stop_event or asyncio.Event()
+    options = {}
+    module_paths, files = watched_modules()
+    while not stop_event.is_set():
         try:
-            async for changes in awatch(*files, stop_event=stop_event):
-                _reload(module_paths, changes)
-                await asyncio.sleep(1)
-                break
+            async with aclosing(awatch(*files, stop_event=stop_event, **options)) as watcher:
+                changes = await anext(watcher, None)
         except asyncio.CancelledError:
             break
-        if stop_event.is_set():
+        except TypeError as exc:
+            if options and "unexpected keyword argument 'force_polling'" in str(exc):
+                return
+            raise
+        except (OSError, RuntimeError, ExceptionGroup) as exc:
+            if not _watcher_unavailable(exc):
+                raise
+            if options:
+                return
+            while isinstance(exc, ExceptionGroup):
+                exc = exc.exceptions[0]
+            _reload_logger.warning(
+                'Native file watcher failed (%s). The app will keep running. '
+                'Trying watchfiles polling for autoreload; if unavailable, restart '
+                'the server after edits. Raise the open file limit (ulimit -n) or '
+                'on Linux increase fs.inotify.max_user_instances or fs.inotify.max_user_watches.',
+                exc,
+            )
+            options['force_polling'] = True
+            continue
+        if changes is None:
             break
+        _reload(module_paths, changes)
+        await asyncio.sleep(1)
+        module_paths, files = watched_modules()
 
 async def setup_autoreload_watcher(stop_event=None):
     """

@@ -1,8 +1,12 @@
 import builtins
 import gc
 import os
+import shutil
+import subprocess
 import sys
 import weakref
+
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -16,11 +20,14 @@ from bokeh.plotting import figure
 from bokeh.protocol import Protocol
 
 from panel.config import config
-from panel.custom import PyComponent, ReactComponent, ReactiveESM
+from panel.custom import (
+    JSComponent, PyComponent, ReactComponent, ReactiveESM,
+)
 from panel.io.document import _cleanup_doc
 from panel.io.state import set_curdoc, state
 from panel.layout import Row
 from panel.pane import Bokeh, Markdown
+from panel.template import VanillaTemplate
 from panel.util import edit_readonly
 from panel.viewable import Child, Children
 
@@ -61,6 +68,69 @@ def test_py_component_cleanup(document, comm):
 
     assert not spy._models
     assert not spy._view__._models
+
+
+def test_component_host_types(tmp_path):
+    """Consumers can type cleanup callbacks using only Panel's public entry point."""
+    panel = Path(__file__).resolve().parents[1]
+    tsc = panel / 'node_modules/typescript/bin/tsc'
+    entry = panel / 'dist/lib/index'
+    if not (shutil.which('node') and tsc.exists() and entry.with_suffix('.d.ts').exists()):
+        pytest.skip('Requires a local Panel TypeScript build')
+    consumer = tmp_path / 'consumer.ts'
+    consumer.write_text(f"""
+        import type {{ComponentHost, ComponentModel, Unsubscribe}} from '{entry.as_posix()}'
+        declare const host: ComponentHost
+        declare const model: ComponentModel
+        const stops: Unsubscribe[] = [
+          host.on('connection_lost', () => {{}}), host.on_children_change(() => {{}}),
+          model.on('change', () => {{}}),
+        ]
+        stops.forEach(stop => stop())
+    """)
+    subprocess.run(['node', tsc, '--noEmit', '--strict', '--skipLibCheck', consumer], check=True)
+
+
+def test_mounted_documents(document):
+    """Nested components can be mounted in several roots of the same or different documents."""
+    component = SimplePyComponent()
+    assert not component.mounted_documents
+
+    row = Row(component)
+    other = Document()
+    first = row.get_root(document)
+    second = row.get_root(document)
+    third = row.get_root(other)
+    assert component.mounted_documents == {document, other}
+
+    row._cleanup(first)
+    assert component.mounted_documents == {document, other}
+    row._cleanup(second)
+    assert component.mounted_documents == {other}
+    row._cleanup(third)
+    assert not component.mounted_documents
+
+
+@pytest.mark.parametrize('base', [JSComponent, ReactComponent])
+def test_mounted_documents_server_and_template(base):
+    class Probe(base):
+        _esm = "export function render() {}"
+
+    component = Probe()
+    standalone, embedded = Document(), Document()
+    component.server_doc(standalone)
+    VanillaTemplate(main=[component]).server_doc(embedded)
+    assert component.mounted_documents == {standalone, embedded}
+
+    def session(event):
+        pass
+
+    standalone.on_change(session)
+    standalone.destroy(session)
+    assert component.mounted_documents == {embedded}
+    embedded.on_change(session)
+    embedded.destroy(session)
+    assert not component.mounted_documents
 
 
 class ESMDataFrame(ReactiveESM):

@@ -2,6 +2,8 @@ import type * as p from "@bokehjs/core/properties"
 import {uuid4} from "@bokehjs/core/util/string"
 import type {Transform} from "sucrase"
 
+import {get_property, resolve_property} from "./component_host"
+import type {AnyWidgetModel, ChildOptions} from "./component_host"
 import {discard_if_removed} from "./layout"
 import {DataEvent, type ESMEvent, ReactiveESM, ReactiveESMView} from "./reactive_esm"
 
@@ -41,6 +43,10 @@ function remove_handlers(handlers: Set<Handler>, owner: unknown, cb?: Handler["c
       handlers.delete(handler)
     }
   }
+}
+
+function split_events(events: string | string[]): string[] {
+  return Array.isArray(events) ? events : events.trim().split(/\s+/)
 }
 
 function invoke(model: AnyWidgetComponent, name: string, msg?: unknown, options: InvokeOptions = {}): Promise<[any, DataView[]]> {
@@ -87,36 +93,20 @@ class AnyWidgetModelAdapter {
     }
   }
 
-  get(name: any) {
-    let value
-    const propPath = name.split(".")
-    let targetModel: any = this.model.data
+  get id() { return this.model.id }
+  get kind() { return this.model.class_name }
+  get constants() { return this.model.data.esm_constants }
+  get tags() { return this.model.tags }
 
-    for (let i = 0; i < propPath.length - 1; i++) {
-      if (targetModel && targetModel.attributes && propPath[i] in targetModel.attributes) {
-        targetModel = targetModel.attributes[propPath[i]]
-      } else {
-        // Stop if any part of the path is missing
-        targetModel = null
-        break
-      }
-    }
-
-    if (targetModel && targetModel.attributes && propPath[propPath.length - 1] in targetModel.attributes) {
-      value = targetModel.attributes[propPath[propPath.length - 1]]
-    } else {
-      value = this.model.attributes[name]
-    }
-
-    if (value instanceof ArrayBuffer) {
-      value = new DataView(value)
-    }
-
-    return value
+  get(name: string) {
+    const value = get_property(this.model, name)
+    return value instanceof ArrayBuffer ? new DataView(value) : value
   }
 
   set(name: string, value: any) {
-    if (name.split(".")[0] in this.model.data.attributes) {
+    if (name !== "tags" && name.split(".")[0] in this.model.data.attributes) {
+      this.data_changes = {...this.data_changes, [name]: value}
+    } else if (name.includes(".") && name.split(".")[0] in this.model.properties) {
       this.data_changes = {...this.data_changes, [name]: value}
     } else if (name in this.model.attributes) {
       this.model_changes = {...this.model_changes, [name]: value}
@@ -139,21 +129,11 @@ class AnyWidgetModelAdapter {
       }
       const {[key]: value, ...remaining} = this.data_changes
       this.data_changes = remaining
-      const propPath = key.split(".")
-      let targetModel: any = this.model.data
-      for (let i = 0; i < propPath.length - 1; i++) {
-        if (targetModel && targetModel.attributes && propPath[i] in targetModel.attributes) {
-          targetModel = targetModel.attributes[propPath[i]]
-        } else {
-          console.warn(`Skipping '${key}': '${propPath[i]}' does not exist.`)
-          targetModel = null
-          break
-        }
-      }
-      if (targetModel && targetModel.attributes && propPath[propPath.length - 1] in targetModel.attributes) {
-        targetModel.setv({[propPath[propPath.length - 1]]: value})
+      const {target, name} = resolve_property(this.model, key)
+      if (target?.properties?.[name] != null) {
+        target.setv({[name]: value})
       } else {
-        console.warn(`Skipping '${key}': Final property '${propPath[propPath.length - 1]}' not found.`)
+        console.warn(`Skipping '${key}': property not found.`)
       }
     }
   }
@@ -162,45 +142,49 @@ class AnyWidgetModelAdapter {
     this.model.send_custom(content, buffers ?? callbacks?.buffers)
   }
 
-  on(events: string, cb: Handler["cb"]) {
+  on(events: string | string[], cb: Handler["cb"]): () => void {
     // An async render or initialize may get here after it was torn down.
-    if (this.signal.aborted) {
-      return
-    }
-    for (const event of events.trim().split(/\s+/)) {
-      if (event.startsWith("change:")) {
-        this.model.watch(this.view, event.slice("change:".length), cb)
-      } else if (event in this.model.handlers) {
-        this.model.handlers[event].add({owner: this.view, cb})
-        queueMicrotask(() => this.model.deliver())
-      } else {
-        console.error(`Event of type '${event}' not recognized.`)
+    if (!this.signal.aborted) {
+      for (const event of split_events(events)) {
+        if (event.startsWith("change:")) {
+          this.model.watch(this.view, event.slice("change:".length), cb)
+        } else if (event in this.model.handlers) {
+          this.model.handlers[event].add({owner: this.view, cb})
+          queueMicrotask(() => this.model.deliver())
+        } else {
+          this._other_event("on", event, cb)
+        }
       }
     }
+    return () => this.off(events, cb)
   }
 
-  off(events?: string | null, cb?: Handler["cb"] | null) {
+  off(events?: string | string[] | null, cb?: Handler["cb"] | null): void {
     // By now the view's handlers may be those of its next render.
     if (this.signal.aborted) {
       return
     }
-    if (!events) {
+    if (events == null || events.length === 0) {
       this.model.remove_owner(this.view, cb)
       return
     }
-    for (const event of events.trim().split(/\s+/)) {
+    for (const event of split_events(events)) {
       if (event.startsWith("change:")) {
         this.model.unwatch(this.view, event.slice("change:".length), cb)
       } else if (event in this.model.handlers) {
         remove_handlers(this.model.handlers[event], this.view, cb)
       } else {
-        console.error(`Event of type '${event}' not recognized.`)
+        this._other_event("off", event, cb)
       }
     }
   }
+
+  _other_event(_method: "on" | "off", event: string, _cb: unknown): void {
+    console.error(`Event of type '${event}' not recognized.`)
+  }
 }
 
-class AnyWidgetAdapter extends AnyWidgetModelAdapter {
+class AnyWidgetAdapter extends AnyWidgetModelAdapter implements AnyWidgetModel {
   declare view: AnyWidgetComponentView
 
   constructor(view: AnyWidgetComponentView, signal: AbortSignal) {
@@ -208,10 +192,22 @@ class AnyWidgetAdapter extends AnyWidgetModelAdapter {
     this.view = view
   }
 
-  get_child(name: any): HTMLElement | HTMLElement[] | undefined {
+  // Parameters without a prefix and events of Panel, e.g. lifecycle hooks.
+  override _other_event(method: "on" | "off", event: string, cb: unknown): void {
+    this.view.model_proxy[method](event, cb)
+  }
+
+  get_child(name: string): HTMLElement | HTMLElement[] | undefined {
     const children = this.view.model_proxy.get_child(name)
     return Array.isArray(children) ? children.filter((el) => el != null) : children
   }
+
+  children(name: string) { return this.view.host.children(name) }
+  render_children(name: string, options?: ChildOptions) {
+    return this.view.host.render_children(name, options) as HTMLElement | HTMLElement[] | undefined
+  }
+  send_msg(data: unknown) { this.view.model_proxy.send_msg(data) }
+  send_event(name: string, event: Event) { this.view.model_proxy.send_event(name, event) }
 }
 
 function render_anywidget(view: AnyWidgetComponentView): void {
@@ -222,7 +218,7 @@ function render_anywidget(view: AnyWidgetComponentView): void {
   }
   view._teardown_render()
   const {signal} = view._controller = new AbortController()
-  const adapter = new AnyWidgetAdapter(view, signal)
+  const adapter = view._use_adapter(signal)
   // A late failure must not touch the view's next render.
   const dispose = () => {
     if (!signal.aborted) {
@@ -231,7 +227,7 @@ function render_anywidget(view: AnyWidgetComponentView): void {
     }
   }
   const render = () => {
-    const props = {view, model: adapter, data: model.data, el: container, signal, experimental: model.experimental}
+    const props = {view, host: view.host, model: adapter, data: model.data, el: container, signal, experimental: model.experimental}
     view._rendering = new Promise<any>((resolve) => {
       try {
         resolve(view.render_fn?.(props))
@@ -267,15 +263,21 @@ const ANYWIDGET_RENDER_MODULE = Promise.resolve({default: {render: render_anywid
 
 export class AnyWidgetComponentView extends ReactiveESMView {
   declare model: AnyWidgetComponent
+  adapter: AnyWidgetAdapter
   _controller: AbortController | null = null
   _rendering: Promise<void> | null = null
   _changed_children: string[] = []
 
   override initialize(): void {
     super.initialize()
+    this._use_adapter(new AbortController().signal)
     for (const child of this.model.children) {
       this.connect(this.model.data.properties[child].change, () => this._changed_children.push(child))
     }
+  }
+
+  _use_adapter(signal: AbortSignal): AnyWidgetAdapter {
+    return this.host_model = this.adapter = new AnyWidgetAdapter(this, signal)
   }
 
   _teardown_render(): void {

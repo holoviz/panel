@@ -2770,6 +2770,15 @@ def get_server(
         for worker in server._loop_group.workers[1:]:
             state._server_config[worker.app] = server_config
 
+    # Tornado's autoreload re-executes the script, so let the open tab
+    # reconnect to the new process instead of opening another one.
+    if opts.get('autoreload'):
+        from tornado.autoreload import add_reload_hook
+        config.reconnect = config.reconnect or True
+        reload_var = f'_PANEL_RELOADED_{server.port}'
+        show = show and not os.environ.pop(reload_var, None)
+        add_reload_hook(partial(os.environ.__setitem__, reload_var, '1'))
+
     # Bokeh forks the workers inside Server.__init__; only one should open a tab
     if show and task_id() in (None, 0):
         login_endpoint = login_endpoint or '/login'

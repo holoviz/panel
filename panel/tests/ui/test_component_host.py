@@ -1,0 +1,725 @@
+"""Component conformance probes. Override serve_host to exercise another renderer."""
+
+import param
+import pytest
+
+pytest.importorskip('playwright')
+
+from playwright.sync_api import expect
+
+from panel.custom import (
+    AnyWidgetComponent, Child, Children, JSComponent, ReactComponent,
+)
+from panel.layout import Column
+from panel.pane import HTML
+from panel.tests.util import serve_component, wait_until
+
+pytestmark = [pytest.mark.ui, pytest.mark.usefixtures('cache_remote_requests')]
+
+
+@pytest.fixture
+def serve_host(page):
+    return lambda component: serve_component(page, component)
+
+
+class Counter(JSComponent):
+
+    value = param.Integer()
+
+    _constants = {'step': 2}
+    _esm = """
+    export function render({model, host}) {
+      const button = document.createElement('button')
+      host.content_el.append(button)
+      button.id = model.id
+      button.onclick = event => {
+        model.set({value: model.get('value') + model.constants.step})
+        model.send_event('click', event)
+      }
+      const update = () => button.textContent = `${model.kind}: ${model.get('value')}`
+      update()
+      model.on('change:value', update)
+      const stop = model.on(['change', 'msg'], () => {
+        button.dataset.changed = Number(button.dataset.changed ?? 0) + 1
+      })
+      model.on('msg', msg => {
+        if (msg === 'stop') stop()
+        model.send_msg(msg)
+      })
+      model.on('remove', () => document.body.dataset.removed = model.id)
+    }
+    """
+
+    def _handle_msg(self, msg):
+        self.received = msg
+
+
+class Box(ReactComponent):
+
+    items = Children()
+
+    _esm = """
+    export function render({model, host}) {
+      const items = model.render_children('items', {direction: 'row', style: {margin: '0px'}})
+      React.useEffect(() => host.on_children_change(() => {
+        host.host_el.dataset.ready = String(host.children_ready())
+      }), [])
+      const handles = model.children('items')
+      return <section style={{display: 'flex'}} data-kinds={handles.map(h => h.kind).join(',')}
+               data-width={handles[0]?.layout.width} data-first={handles[0]?.get('value')}>
+        {items}
+      </section>
+    }
+    """
+
+
+def test_model_messages_and_unsubscribe(page, serve_host):
+    counter = Counter()
+    clicks = []
+    counter.on_event('click', clicks.append)
+    serve_host(counter)
+    button = page.get_by_role('button', name='Counter: 0')
+    button.click()
+    wait_until(lambda: counter.value == 2 and len(clicks) == 1, page)
+    assert 'boundingClientRect' in clicks[0].data['target']
+    assert clicks[0].data['button'] == 0
+    counter._send_msg('stop')
+    wait_until(lambda: getattr(counter, 'received', None) == 'stop', page)
+    counter._send_msg('next')
+    wait_until(lambda: counter.received == 'next', page)
+    counter.value = 6
+    expect(page.get_by_role('button', name='Counter: 6')).to_have_attribute('data-changed', '2')
+
+
+def test_children_and_layout(page, serve_host):
+    first = Counter(value=1, width=100, margin=12, css_classes=['fixed-item'])
+    second = Counter(value=2, sizing_mode='stretch_width')
+    box = Box(items=[first, second], width=400, css_classes=['box-host'])
+    serve_host(box)
+    section = page.locator('section[data-kinds]')
+    expect(section).to_have_attribute('data-kinds', 'Counter,Counter')
+    expect(section).to_have_attribute('data-first', '1')
+    expect(section).to_have_attribute('data-width', '100')
+    buttons = section.get_by_role('button')
+    expect(buttons).to_have_text(['Counter: 1', 'Counter: 2'])
+    removed = buttons.first.get_attribute('id')
+    box.items = [second, first]
+    expect(buttons).to_have_text(['Counter: 2', 'Counter: 1'])
+    expect(page.locator('.box-host')).to_have_attribute('data-ready', 'true')
+    expect(page.locator('.fixed-item')).to_have_css('flex', '0 0 100px')
+    expect(page.locator('.fixed-item')).to_have_css('margin', '0px')
+    box.items = [second]
+    expect(buttons).to_have_text(['Counter: 2'])
+    expect(page.locator('body')).to_have_attribute('data-removed', removed)
+
+
+def test_repeated_child_ready(page, serve_host):
+    class Slot(JSComponent):
+        items = Children()
+        _esm = """
+        export function render({host}) {
+          const [first, second] = host.children('items')
+          host.content_el.append(...host.render_children('items'))
+          host.host_el.dataset.repeated = first.id === second.id
+          host.host_el.dataset.ready = host.children_ready()
+        }
+        """
+
+    child = Counter()
+    serve_host(Slot(items=[child, child]))
+    slot = page.locator('[data-repeated=true]')
+    expect(slot).to_have_attribute('data-ready', 'true')
+    expect(slot.get_by_role('button', name='Counter: 0').first).to_be_visible()
+
+
+def test_host_tree_and_local_state(page, serve_host):
+    class Probe(ReactComponent):
+        value = param.Integer()
+        _esm = """
+        export function render({model, host}) {
+          const [value] = model.useState('value')
+          React.useEffect(() => {
+            const parent = host.parent
+            const box = host.host_el
+            box.dataset.host = [host.model === model, parent.has_child(host),
+              parent.child_elements('items').includes(box), host.root === parent.root,
+              host.page_el === parent.page_el, !host.is_root, !host.dev, host.layout.height === 40,
+              host.content_el.getRootNode() === host.style_root,
+              host.content_el.querySelectorAll('button').length === 1].every(Boolean)
+            box.style.setProperty('--probe-local', 'yes')
+          }, [])
+          return <button onClick={() => model.set({value: value + 1}, {sync: false})}>{value}</button>
+        }
+        """
+
+    probe = Probe(height=40)
+    serve_host(Box(items=[probe, Counter(css_classes=['sibling'])]))
+    host = page.locator('[data-host]')
+    expect(host).to_have_attribute('data-host', 'true')
+    expect(host).to_have_css('--probe-local', 'yes')
+    expect(page.locator('.sibling')).to_have_css('--probe-local', '')
+    button = host.get_by_role('button')
+    button.click()
+    expect(button).to_have_text('1')
+    assert probe.value == 0
+
+
+def test_js_host_with_native_parent(page, serve_host):
+    class Slot(JSComponent):
+        items = Children()
+        _esm = """
+        export function render({host}) {
+          const {content_el, parent} = host
+          if (parent.children_ready() && parent.render_children('missing') === undefined) {
+            content_el.dataset.parent = parent.model.kind
+          }
+          content_el.append(...host.render_children('items'))
+        }
+        """
+
+    serve_host(Column(Slot(items=[Counter()])))
+    expect(page.locator('[data-parent$="Column"]').get_by_role('button')).to_have_text('Counter: 0')
+
+
+def test_page_element_without_page(page, serve_host):
+    class Overlay(JSComponent):
+        _esm = """
+        export function render({host}) {
+          const status = document.createElement('span')
+          status.textContent = 'Saving'
+          host.page_el.append(status)
+        }
+        """
+
+    serve_host(Column(Overlay()))
+    expect(page.get_by_text('Saving')).to_be_visible()
+
+
+def test_anywidget_save_changes(page, serve_host):
+    class Probe(AnyWidgetComponent):
+        value = param.Integer()
+        _esm = """
+        export default {render({model, host}) {
+          const button = document.createElement('button')
+          host.content_el.append(button)
+          if (host.model === model && model.tags[0] === 'prompt') button.textContent = model.kind
+          const stop = model.on(['change', 'change:value'], () => button.dataset.changed = 'yes')
+          button.onclick = () => {
+            model.set('value', model.get('value') + 1)
+            model.save_changes()
+            stop()
+          }
+          return button
+        }}
+        """
+
+    probe = Probe(tags=['prompt'])
+    layout = Column(probe)
+    errors = []
+    page.on('pageerror', lambda error: errors.append(error))
+    serve_host(layout)
+    page.get_by_role('button', name='Probe').click(timeout=10000)
+    wait_until(lambda: probe.value == 1, page)
+    expect(page.get_by_role('button')).to_have_attribute('data-changed', 'yes')
+    layout.clear()
+    expect(page.get_by_role('button')).to_have_count(0)
+    assert not errors
+
+
+def test_anywidget_cleanup(page, serve_host):
+    class Probe(AnyWidgetComponent):
+        _esm = """
+        export default {render({model, host, el}) {
+          el.textContent = 'mounted'
+          return props => {
+            if (props.host === host && props.model === model && props.el === el) {
+              document.body.dataset.cleanup = 'done'
+            }
+          }
+        }}
+        """
+
+    layout = Column(Probe())
+    serve_host(layout)
+    expect(page.get_by_text('mounted')).to_be_visible()
+    layout.clear()
+    expect(page.locator('body')).to_have_attribute('data-cleanup', 'done')
+
+
+def test_model_and_child_properties(page, serve_host):
+    class Probe(JSComponent):
+        items = Children()
+        value = param.Integer()
+        _esm = """
+        export function render({model, host}) {
+          const [child] = host.children('items')
+          const stable = ['get', 'set', 'children', 'render_children'].every(k => model[k] === model[k])
+          const button = document.createElement('button')
+          button.textContent = [model.tags[0], model.get('tags')[0], model.get('visible'),
+            child.get('width'), child.get('text'), stable].join(':')
+          button.onclick = () => {
+            model.set({width: 250, value: 3})
+            button.textContent = model.get('width')
+          }
+          host.content_el.append(button, ...host.render_children('items'))
+        }
+        """
+
+    probe = Probe(tags=['prompt'], items=[HTML('native', width=100)])
+    serve_host(probe)
+    button = page.get_by_role('button')
+    expect(button).to_have_text('prompt:prompt:true:100:native:true')
+    button.click()
+    expect(button).to_have_text('250')
+    wait_until(lambda: probe.value == 3, page)
+
+
+def test_data_parameters_keep_their_names(page, serve_host):
+    class Probe(JSComponent):
+        children = param.String('kids')
+        constants = param.String('constant')
+        get = param.String('read')
+        kind = param.String('type')
+        render_children = param.String('render')
+        set = param.String('write')
+        _esm = """
+        export function render({model, host}) {
+          host.content_el.textContent = [model.children, model.constants, model.get,
+            model.kind, model.render_children, model.set].join(':')
+        }
+        """
+
+    serve_host(Probe())
+    expect(page.get_by_text('kids:constant:read:type:render:write')).to_be_visible()
+
+
+def test_react_tags_state(page, serve_host):
+    class Probe(ReactComponent):
+        _esm = """
+        export function render({model}) {
+          const [tags, setTags] = model.useState('tags')
+          const update = () => tags[0] === 'initial' ? setTags(['hook']) : model.set({tags: ['model']})
+          return <button onClick={update}>{tags[0]}:{model.get('tags')[0]}</button>
+        }
+        """
+
+    serve_host(Probe(tags=['initial']))
+    button = page.get_by_role('button')
+    expect(button).to_have_text('initial:initial')
+    button.click()
+    expect(button).to_have_text('hook:hook')
+    button.click()
+    expect(button).to_have_text('model:model')
+
+
+def test_dotted_state(page, serve_host):
+    class State(param.Parameterized):
+        count = param.Integer(default=3)
+
+    class Probe(ReactComponent):
+        state = param.ClassSelector(class_=State)
+        _esm = """
+        export function render({model}) {
+          const [count, setCount] = model.useState('state.count')
+          let error
+          try { model.useState('state.missing') } catch (e) { error = e.name }
+          const update = () => count === 3 ? setCount(v => v + 1) : model.set({'state.count': 5})
+          return <button onClick={update}>
+            {[count, model.get('state.count'), error].join(':')}
+          </button>
+        }
+        """
+
+    probe = Probe(state=State())
+    serve_host(probe)
+    button = page.get_by_role('button')
+    expect(button).to_have_text('3:3:ReferenceError')
+    button.click()
+    expect(button).to_have_text('4:4:ReferenceError')
+    wait_until(lambda: probe.state.count == 4, page)
+    button.click()
+    expect(button).to_have_text('5:5:ReferenceError')
+    wait_until(lambda: probe.state.count == 5, page)
+
+
+def test_event_names_and_unsubscribe(page, serve_host):
+    class Probe(JSComponent):
+        value = param.Integer()
+        _esm = """
+        export function render({model, host}) {
+          const events = []
+          const names = ['change:value', 'change:width']
+          const stop = model.on(names, () => events.push('prop'))
+          names.length = 0
+          const all = model.on('change', () => events.push('all'))
+          model.on('msg', () => host.content_el.textContent = events.concat('msg').join(','))
+          model.set({value: 1, width: 10})
+          stop()
+          model.set({value: 2})
+          all()
+          model.set({value: 3})
+          host.content_el.textContent = 'ready'
+        }
+        """
+
+    probe = Probe()
+    serve_host(probe)
+    expect(page.get_by_text('ready')).to_be_visible()
+    probe._send_msg('notify')
+    expect(page.get_by_text('prop,all,prop,all,msg', exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize('prefix', ['', 'change:'])
+def test_parameters_named_like_events(page, serve_host, prefix):
+    class Probe(JSComponent):
+        change = param.Integer()
+        layout = param.Integer()
+        msg = param.Integer()
+        remove = param.Integer()
+        _esm = """
+        export function render({model, host}) {
+          const events = []
+          for (const name of ['change', 'layout', 'msg', 'remove']) {
+            model.on(PREFIX + name, () => events.push(name))
+          }
+          model.on('msg:custom', () => host.content_el.textContent = events.join(','))
+          model.on('lifecycle:remove', () => document.body.dataset.removed = 'yes')
+          for (const name of ['change', 'layout', 'msg', 'remove']) {
+            model.set({[name]: 1})
+          }
+          host.content_el.textContent = 'ready'
+        }
+        """.replace('PREFIX', repr(prefix))
+
+    probe = Probe()
+    layout = Column(probe)
+    serve_host(layout)
+    expect(page.get_by_text('ready')).to_be_visible()
+    probe._send_msg('notify')
+    expect(page.get_by_text('change,layout,msg,remove', exact=True)).to_be_visible()
+    layout.clear()
+    expect(page.locator('body')).to_have_attribute('data-removed', 'yes')
+
+
+def test_change_prefix_never_subscribes_to_events(page, serve_host):
+    class Probe(JSComponent):
+        _esm = """
+        export function render({model, host}) {
+          const events = []
+          model.on(['change:layout', 'change:msg', 'change:mounted'], () => events.push('wrong'))
+          model.on('msg', () => host.content_el.textContent = events.concat('message').join(','))
+          host.content_el.textContent = 'ready'
+        }
+        """
+
+    probe = Probe()
+    serve_host(probe)
+    expect(page.get_by_text('ready')).to_be_visible()
+    probe._send_msg('notify')
+    expect(page.get_by_text('message', exact=True)).to_be_visible()
+
+
+def test_document_event_subscription(page, serve_host):
+    class Probe(JSComponent):
+        _esm = """
+        export function render({host}) {
+          const events = []
+          const stop = host.on('connection_lost', event => events.push(event.event_name))
+          const emit = () => host.document._trigger_on_event({event_name: 'connection_lost'})
+          emit()
+          stop()
+          emit()
+          host.content_el.textContent = events.join(',')
+        }
+        """
+
+    serve_host(Probe())
+    expect(page.get_by_text('connection_lost', exact=True)).to_be_visible()
+
+
+def test_js_child_layout_survives_rerender(page, serve_host):
+    class Slot(JSComponent):
+        items = Children()
+        _esm = """
+        export function render({host}) {
+          host.content_el.style.display = 'flex'
+          const options = {direction: 'row', style: {margin: '7px'}}
+          host.content_el.append(...host.render_children('items', options))
+          host.invalidate_layout()
+        }
+        """
+
+    first = Counter(width=100, css_classes=['fixed'])
+    slot = Slot(items=[first])
+    serve_host(slot)
+    fixed = page.locator('.fixed')
+    expect(fixed).to_have_css('flex', '0 0 100px')
+    expect(fixed).to_have_css('margin', '7px')
+    slot.items = [first, Counter(sizing_mode='stretch_width', css_classes=['elastic'])]
+    expect(page.get_by_role('button')).to_have_count(2)
+    expect(fixed).to_have_css('flex', '0 0 100px')
+    expect(page.locator('.elastic')).to_have_css('flex', '1 0 0px')
+    expect(page.locator('.elastic')).to_have_css('margin', '7px')
+
+
+@pytest.mark.parametrize('react', [False, True])
+@pytest.mark.parametrize('component', [HTML, Counter])
+def test_child_sizing_follows_its_own_properties(page, serve_host, react, component):
+    body = """
+      const children = model.render_children("objects", {direction: "column"})
+    """
+    if react:
+        bases = (ReactComponent,)
+        esm = f"export function render({{model}}) {{{body}return <div>{{children}}</div>}}"
+    else:
+        bases = (JSComponent,)
+        esm = f"export function render({{model}}) {{{body}const div = document.createElement('div'); div.append(...children); return div}}"
+    Sized = type('Sized', bases, {'objects': Children(), '_esm': esm})
+    child = component(css_classes=['sized-child'], width=100, height=40)
+    serve_host(Sized(objects=[child], width=400, height=300))
+    sized = page.locator('.sized-child')
+    expect(sized).to_have_css('flex', '0 0 40px')
+
+    child.height = 90
+    expect(sized).to_have_css('flex', '0 0 90px')
+    child.align = 'end'
+    expect(sized).to_have_css('align-self', 'end')
+    child.param.update(height=None, sizing_mode='stretch_both')
+    expect(sized).to_have_css('flex', '1 0 0px')
+    expect(sized).to_have_css('align-self', 'stretch')
+
+
+@pytest.mark.parametrize('owner', ['host', 'host.parent'])
+def test_subscriptions_end_when_a_component_renders_again(page, serve_host, owner):
+    class Listening(JSComponent):
+        items = Children()
+        _esm = f"""
+        export function render({{model, host}}) {{
+          host.content_el.append(...host.render_children('items'))
+          const count = name => () => {{
+            document.body.dataset[name] = Number(document.body.dataset[name] ?? 0) + 1
+          }}
+          host.on('connection_lost', count('events'))
+          {owner}.on_children_change(count('changes'))
+        }}
+        """
+
+    listening = Listening(items=[HTML('First')])
+    column = Column(listening)
+    serve_host(column)
+    for name in ('Second', 'Third'):
+        listening.items = [HTML(name)]
+        expect(page.get_by_text(name)).to_be_visible()
+    page.evaluate("delete document.body.dataset.changes")
+
+    _lose_connection(page)
+    expect(page.locator('body')).to_have_attribute('data-events', '1')
+    if owner == 'host':
+        listening.items = [HTML('Fourth')]
+    else:
+        column.append(HTML('Fourth'))
+    expect(page.get_by_text('Fourth')).to_be_visible()
+    page.wait_for_timeout(200)
+    expect(page.locator('body')).to_have_attribute('data-changes', '1')
+
+    page.evaluate("delete document.body.dataset.events")
+    column[:] = [HTML('Last')]
+    expect(page.get_by_text('Last')).to_be_visible()
+    _lose_connection(page)
+    expect(page.locator('body')).not_to_have_attribute('data-events', '1')
+
+
+def _lose_connection(page):
+    page.evaluate("""() => {
+      const doc = Bokeh.documents[0]
+      for (const cb of doc._document_callbacks.get('connection_lost') ?? []) { cb(doc, {}) }
+    }""")
+
+
+def test_components_share_a_callback_but_not_its_subscription(page, serve_host):
+    class Shared(JSComponent):
+        _esm = """
+        const count = name => () => {
+          document.body.dataset[name] = Number(document.body.dataset[name] ?? 0) + 1
+        }
+        const on_event = count('events')
+        const on_change = count('changes')
+        export function render({host}) {
+          host.on('connection_lost', on_event)
+          host.parent.on_children_change(on_change)
+        }
+        """
+
+    column = Column(Shared(), Shared())
+    serve_host(column)
+    _lose_connection(page)
+    expect(page.locator('body')).to_have_attribute('data-events', '2')
+
+    column.pop(0)
+    column.append(HTML('Added'))
+    expect(page.get_by_text('Added')).to_be_visible()
+    page.evaluate("document.body.dataset.events = 0; document.body.dataset.changes = 0")
+    _lose_connection(page)
+    expect(page.locator('body')).to_have_attribute('data-events', '1')
+    column.append(HTML('Second'))
+    expect(page.get_by_text('Second')).to_be_visible()
+    expect(page.locator('body')).to_have_attribute('data-changes', '1')
+
+
+def test_late_subscription_of_a_removed_component(page, serve_host):
+    class Late(JSComponent):
+        _esm = """
+        export function render({host}) {
+          host.content_el.textContent = 'Waiting'
+          window.subscribe = () => host.on('connection_lost', () => document.body.dataset.late = 'true')
+        }
+        """
+
+    column = Column(Late())
+    serve_host(column)
+    expect(page.get_by_text('Waiting')).to_be_visible()
+    column[:] = [HTML('Replaced')]
+    expect(page.get_by_text('Replaced')).to_be_visible()
+    page.evaluate("() => { window.subscribe() }")
+    _lose_connection(page)
+    expect(page.locator('body')).not_to_have_attribute('data-late', 'true')
+
+
+def test_anywidget_sets_dotted_model_paths(page, serve_host):
+    class Dotted(AnyWidgetComponent):
+        value = param.Integer()
+        _esm = """
+        export default {
+          render({model, el}) {
+            const button = document.createElement('button')
+            button.textContent = 'Set'
+            button.onclick = () => { model.set('data.value', 2); model.save_changes() }
+            el.append(button)
+          }
+        }
+        """
+
+    dotted = Dotted()
+    serve_host(dotted)
+    page.get_by_role('button', name='Set').click()
+    wait_until(lambda: dotted.value == 2, page)
+
+
+def test_replaced_single_child_keeps_its_layout(page, serve_host):
+    class Single(ReactComponent):
+        body = Child()
+        _esm = """
+        export function render({host}) {
+          const body = host.render_children('body', {direction: 'row', style: {margin: '7px'}})
+          return <div style={{display: 'flex'}}>{body}</div>
+        }
+        """
+
+    single = Single(body=Counter(width=100, css_classes=['first']))
+    serve_host(single)
+    expect(page.locator('.first')).to_have_css('margin', '7px')
+    single.body = Counter(width=200, css_classes=['second'])
+    expect(page.locator('.second')).to_have_css('flex', '0 0 200px')
+    expect(page.locator('.second')).to_have_css('margin', '7px')
+
+
+def test_child_options_can_be_dropped(page, serve_host):
+    class Toggled(ReactComponent):
+        items = Children()
+        compact = param.Boolean(default=True)
+        _esm = """
+        export function render({model, host}) {
+          const [compact] = model.useState('compact')
+          return <div>{host.render_children('items', compact ? {style: {margin: '7px'}} : undefined)}</div>
+        }
+        """
+
+    toggled = Toggled(items=[Counter(margin=12, css_classes=['child'])])
+    serve_host(toggled)
+    expect(page.locator('.child')).to_have_css('margin', '7px')
+    toggled.compact = False
+    expect(page.locator('.child')).to_have_css('margin', '12px')
+
+
+def test_root_follows_child_placement(page, serve_host):
+    class Placed(JSComponent):
+        _esm = """
+        export function render({host}) {
+          host.content_el.textContent = `placed ${host.parent === null} ${host.root.model.id === host.model.id}`
+        }
+        """
+
+    class Wrapper(JSComponent):
+        item = Child()
+        _esm = """
+        export function render({view, model, host}) {
+          view.child_placement = () => ({parent: null, root: true})
+          host.content_el.append(model.render_children('item'))
+        }
+        """
+
+    serve_host(Wrapper(item=Placed()))
+    expect(page.get_by_text('placed true true')).to_be_visible()
+
+
+def test_dotted_model_properties(page, serve_host):
+    class Dotted(JSComponent):
+        value = param.Integer()
+        _esm = """
+        export function render({model, host}) {
+          const update = () => { host.content_el.textContent = `value ${model.get('data.value')}` }
+          update()
+          model.on('change:data.value', update)
+        }
+        """
+
+    dotted = Dotted(value=1)
+    serve_host(dotted)
+    expect(page.get_by_text('value 1')).to_be_visible()
+    dotted.value = 2
+    expect(page.get_by_text('value 2')).to_be_visible()
+
+
+@pytest.mark.parametrize('subclass', [False, True])
+def test_page_scope(page, serve_host, subclass):
+    class Page(Box):
+        pass
+
+    class CustomPage(Page):
+        _constants = {'session_theme_owner': True}
+
+    class Overlay(JSComponent):
+        _esm = """
+        export function render({host}) {
+          const page = host.page_el
+          const badge = document.createElement('span')
+          badge.className = 'badge'
+          badge.textContent = 'navigating'
+          page.append(badge)
+          ;(page.host ?? page).toggleAttribute('data-busy', true)
+        }
+        """
+
+    cls = CustomPage if subclass else Page
+    owner = cls(items=[Column(Overlay())], css_classes=['owner'],
+                stylesheets=[':host([data-busy]) .badge { color: rgb(1, 2, 3); }'])
+    serve_host(Column(owner))
+    expect(page.locator('.owner')).to_have_attribute('data-busy', '')
+    expect(page.get_by_text('navigating')).to_have_css('color', 'rgb(1, 2, 3)')
+
+
+def test_nested_style_owner(page, serve_host):
+    class ThemedBox(Box):
+        _importmap = {'imports': {'@mui/material/': 'https://esm.sh/@mui/material@5.16.7/'}}
+
+    class Probe(ReactComponent):
+        _esm = """
+        export function render({host}) {
+          const shared = host.emotion_cache != null && host.emotion_cache === host.parent.emotion_cache
+          const local = host.style_root === host.parent.style_root
+          return <span>{[shared, local, host.shares_style_root].join(':')}</span>
+        }
+        """
+
+    serve_host(Box(items=[ThemedBox(items=[Probe(use_shadow_dom=False)])]))
+    expect(page.get_by_text('true:true:true')).to_be_visible(timeout=15000)

@@ -738,6 +738,46 @@ def test_nested_select_partial_value_set(document, comm):
     assert select.value == {'Name': 'Ben', 'Var': 'temp', 'Level': 500}
 
 
+@pytest.mark.parametrize('levels,value', [
+    (
+        [{'name': 'Kind', 'label': 'Category'}, {'name': 'Name', 'label': 'Item'}],
+        {'Kind': 'Tree', 'Name': 'pine'},
+    ),
+    ([2, 5], {2: 'Tree', 5: 'pine'}),
+    ([1, 0], {1: 'Tree', 0: 'pine'}),
+    (['Kind', 5], {'Kind': 'Tree', 5: 'pine'}),
+    ([{'label': 'Category'}, {'label': 'Item'}], {0: 'Tree', 1: 'pine'}),
+    (
+        [{'name': 'Kind', 'label': 'Category'}, {'name': 'Name', 'label': 'Item'}],
+        {'Category': 'Tree', 'Item': 'pine'},
+    ),
+    ([{'label': 'Category'}, {'label': 'Item'}], {'Category': 'Tree', 'Item': 'pine'}),
+])
+def test_nested_select_update_value_level_keys(document, comm, levels, value):
+    options = {'Fruit': ['apple', 'banana'], 'Tree': ['oak', 'pine']}
+    select = NestedSelect(options=options, levels=levels)
+    select.value = value
+    assert select._widgets[0].value == 'Tree'
+    assert select._widgets[0].options == ['Fruit', 'Tree']
+    assert select._widgets[1].value == 'pine'
+    assert select._widgets[1].options == ['oak', 'pine']
+
+
+def test_nested_select_update_value_invalid_keeps_selection(document, comm):
+    options = {'Fruit': ['apple', 'banana'], 'Tree': ['oak', 'pine']}
+    select = NestedSelect(
+        options=options,
+        levels=[{'name': 'Kind', 'label': 'Category'}, {'name': 'Name', 'label': 'Item'}],
+        value={'Kind': 'Tree', 'Name': 'pine'},
+    )
+    with pytest.raises(ValueError, match="Failed to set value 'nope'"):
+        select.value = {'Kind': 'Fruit', 'Name': 'nope'}
+    assert select._widgets[0].value == 'Tree'
+    assert select._widgets[1].value == 'pine'
+    assert select._widgets[1].options == ['oak', 'pine']
+    assert select.value == {'Kind': 'Tree', 'Name': 'pine'}
+
+
 def test_nested_select_custom_widgets(document, comm):
     options = {
         "Andrew": {
@@ -826,6 +866,29 @@ def test_nested_select_callable_mid_level(document, comm):
     assert select._widgets[2].options == ["Monthly_upper.json", "Monthly_upper.csv"]
     assert select.value == {"time_step": "Monthly", "level_type": "Monthly_upper", "file": "Monthly_upper.json"}
     assert select._max_depth == 3
+
+
+def test_nested_select_callable_in_later_branch(document, comm):
+    def list_levels(level, value):
+        return [f"{value['model']}_{value['var']}"]
+
+    select = NestedSelect(
+        options={"gfs": {"tmp": [1000]}, "name": {"pcp": list_levels}},
+        levels=["model", "var", "level"],
+    )
+    select.get_root(document, comm=comm)
+    assert select.value == {"model": "gfs", "var": "tmp", "level": 1000}
+
+    select.value = {"model": "name"}
+    assert select._widgets[1].options == ["pcp"]
+    assert select._widgets[2].options == ["name_pcp"]
+    assert select.value == {"model": "name", "var": "pcp", "level": "name_pcp"}
+
+    select._widgets[0].value = "gfs"
+    assert select.value == {"model": "gfs", "var": "tmp", "level": 1000}
+
+    select._widgets[0].value = "name"
+    assert select.value == {"model": "name", "var": "pcp", "level": "name_pcp"}
 
 
 def test_nested_select_dynamic_levels(document, comm):
@@ -942,6 +1005,22 @@ def test_nested_select_layout_dict(document, comm):
     )
     assert isinstance(select._composite[0], GridBox)
     assert select._composite[0].ncols == 2
+
+
+def test_nested_select_layout_dict_preserved_on_options_update(document, comm):
+    layout = {"type": GridBox, "ncols": 2}
+    select = NestedSelect(
+        options={"Fruit": ["apple", "banana"], "Tree": ["oak", "pine"]},
+        levels=["Kind", "Name"],
+        layout=layout,
+    )
+    assert isinstance(select._composite[0], GridBox)
+    assert select._composite[0].ncols == 2
+
+    select.options = {"Bird": ["owl", "crow"]}
+    assert isinstance(select._composite[0], GridBox)
+    assert select._composite[0].ncols == 2
+    assert layout == {"type": GridBox, "ncols": 2}
 
 
 def test_nested_select_layout_dynamic_update(document, comm):
@@ -1369,6 +1448,17 @@ def test_cross_select_constructor():
     # Clear query
     cross_select._search[False].value_input = ''
     assert cross_select._lists[False].value == []
+
+
+@pytest.mark.parametrize('options', [['B', 'C'], {'B': 'B', 'C': 'C'}])
+def test_cross_select_drops_value_removed_from_options(options):
+    cross_select = CrossSelector(options=['A', 'B', 'C'], value=['A', 'B'])
+
+    cross_select.options = options
+
+    assert cross_select.value == ['B']
+    assert cross_select._lists[True].options == ['B']
+    assert cross_select._lists[False].options == ['C']
 
 
 def test_cross_select_move_selected_to_unselected():
