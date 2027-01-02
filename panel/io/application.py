@@ -308,6 +308,7 @@ def build_applications(
         panel = {'/': panel}
 
     apps: dict[str, BkApplication] = {}
+    title_: str | None
     for slug, app in panel.items():
         if slug.endswith('/') and slug != '/':
             raise ValueError(f"Invalid URL: trailing slash '/' used for {slug!r} not supported.")
