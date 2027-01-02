@@ -210,6 +210,13 @@ def test_server_prefix_root_redirect():
     assert response.status_code == 200
     assert response.url.endswith('/foo/')
 
+@pytest.mark.parametrize('suffix', ['/foo', '/foo/'])
+def test_server_prefix_root_redirects_to_single_app(suffix):
+    response = serve_and_request({'app': Markdown('# Title')}, prefix='/foo', suffix=suffix)
+
+    assert response.status_code == 200
+    assert response.url.endswith('/foo/app')
+
 @pytest.mark.parametrize('prefix', ['', '/sub'])
 def test_server_wsgi_app_mounted_on_subpath(prefix, monkeypatch):
     import types
