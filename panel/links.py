@@ -647,6 +647,7 @@ class JSCallbackGenerator(CallbackGenerator):
     def _get_specs(
         self, link: Link | Callback, source: Reactive, target: JSLinkTarget
     ) -> Sequence[tuple[SourceModelSpec, TargetModelSpec, str | None]]:
+        specs: list[tuple[SourceModelSpec, TargetModelSpec, str | None]] = []
         for spec in link.code:
             src_specs = spec.split('.')
             src_spec: tuple[str | None, str]
@@ -668,7 +669,8 @@ class JSCallbackGenerator(CallbackGenerator):
                             "in Python and has no corresponding client-side property."
                         )
                 src_spec = (None, t.cast("str", src_prop))
-        return [(src_spec, (None, None), link.code[spec])]
+            specs.append((src_spec, (None, None), link.code[spec]))
+        return specs
 
 
 
