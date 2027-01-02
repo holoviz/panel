@@ -67,6 +67,15 @@ class ESMDataFrame(ReactiveESM):
     df = param.DataFrame(doc="""A DataFrame to be displayed in the ESM.""")
 
 
+def test_private_esm_subclass_registers_data_model(document):
+    class _PrivateComponent(ReactiveESM):
+        _esm = "export function render() {}"
+
+    model = _PrivateComponent().get_root(document)
+    data_type = type(model.data)
+    assert data_type.model_class_reverse_map[data_type.__qualified_model__] is data_type
+
+
 def test_reactive_esm_renamed_model_list(document):
     class Sources(ReactiveESM):
         sources = param.List(item_type=ImportedStyleSheet)
