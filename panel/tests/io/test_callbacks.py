@@ -16,6 +16,7 @@ import pytest
 
 from bokeh.document import Document
 
+from panel.config import config
 from panel.io.callbacks import PeriodicCallback, _periodic_logger
 from panel.io.document import MockSessionContext
 from panel.io.state import set_curdoc, state
@@ -329,3 +330,105 @@ async def test_periodic_callback_threadpool_logs_matching_counters():
         f"Session {sid} executing periodic callback 'work' (1)",
         f"Session {sid} finished executing periodic callback 'work' (1)",
     ]
+
+
+@pytest.mark.parametrize('max_workers', [1, 2])
+async def test_async_repeat_threadpool_does_not_overlap(monkeypatch, max_workers):
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    starts = []
+    ends = []
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_done = threading.Event()
+
+    def work():
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            run_idx = len(starts)
+            starts.append(time.monotonic())
+        try:
+            if run_idx == 0:
+                first_started.set()
+                assert release_first.wait(5)
+            else:
+                time.sleep(0.05)
+        finally:
+            with lock:
+                ends.append(time.monotonic())
+                active -= 1
+            if run_idx >= 1:
+                second_done.set()
+
+    cb = PeriodicCallback(callback=work, period=20)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool, monkeypatch.context() as patch:
+        patch.setattr(state, '_thread_pool', pool)
+        cb.start()
+        try:
+            assert await asyncio.to_thread(first_started.wait, 5)
+            # Let multiple periods elapse while the first run is still blocked.
+            await asyncio.sleep(0.08)
+            assert len(starts) == 1
+            assert peak == 1
+            assert state.busy
+            release_first.set()
+            assert await asyncio.to_thread(second_done.wait, 5)
+        finally:
+            release_first.set()
+            cb.stop()
+
+    assert peak == 1
+    assert len(ends) >= 2
+    assert all(starts[i] >= ends[i - 1] for i in range(1, len(ends)))
+    assert not state.busy
+
+
+async def test_async_repeat_threadpool_exception_and_cancel(monkeypatch):
+    errors = []
+    seen = threading.Event()
+
+    def failing():
+        seen.set()
+        raise ValueError('boom')
+
+    monkeypatch.setattr(config, 'exception_handler', errors.append)
+    cb = PeriodicCallback(callback=failing, period=20, count=1)
+    with ThreadPoolExecutor(max_workers=2) as pool, monkeypatch.context() as patch:
+        patch.setattr(state, '_thread_pool', pool)
+        cb.start()
+        try:
+            assert await asyncio.to_thread(seen.wait, 5)
+            await _run_until_stopped(cb)
+        finally:
+            cb.stop()
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], ValueError)
+    assert str(errors[0]) == 'boom'
+    assert not state.busy
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking():
+        started.set()
+        release.wait(5)
+
+    cb_cancel = PeriodicCallback(callback=blocking, period=20)
+    with ThreadPoolExecutor(max_workers=2) as pool, monkeypatch.context() as patch:
+        patch.setattr(state, '_thread_pool', pool)
+        cb_cancel.start()
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            await asyncio.sleep(0.06)
+            assert state.busy
+            cb_cancel.stop()
+            assert cb_cancel._cb is None
+        finally:
+            release.set()
+            cb_cancel.stop()
+
+    assert not state.busy

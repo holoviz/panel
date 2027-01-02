@@ -132,7 +132,7 @@ class PeriodicCallback(param.Parameterized):
             if callback is not None:
                 return callback()
 
-    async def _periodic_callback(self, run=None):
+    async def _periodic_callback(self, run=None, wait=False):
         with self._lock:
             if run is not None and run is not self._run:
                 return
@@ -151,13 +151,31 @@ class PeriodicCallback(param.Parameterized):
                     state._remove_busy_event(busy_event_id)
                 raise
 
+            finished = None
+            if wait:
+                loop = asyncio.get_running_loop()
+                finished = asyncio.Event()
+
             def done(future):
-                if busy_event_id is not None:
-                    state._remove_busy_event(busy_event_id)
-                if not future.cancelled():
-                    state._handle_future_exception(future, doc=doc)
+                try:
+                    if busy_event_id is not None:
+                        state._remove_busy_event(busy_event_id)
+                    if not future.cancelled():
+                        state._handle_future_exception(future, doc=doc)
+                finally:
+                    if finished is not None:
+                        try:
+                            loop.call_soon_threadsafe(finished.set)
+                        except RuntimeError:
+                            pass
 
             future.add_done_callback(done)
+            if finished is not None:
+                try:
+                    await finished.wait()
+                except asyncio.CancelledError:
+                    future.cancel()
+                    raise
             return
         try:
             with self._callback_context(tick) as callback:
@@ -233,7 +251,7 @@ class PeriodicCallback(param.Parameterized):
                 return
             # Global callbacks must not retain the session that started them.
             self._cb = loop.create_task(
-                self._async_repeat(partial(self._periodic_callback, run)),
+                self._async_repeat(partial(self._periodic_callback, run, wait=True)),
                 context=None if self.session_scoped else Context()
             )
 
