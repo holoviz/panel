@@ -302,6 +302,19 @@ def test_vega_pane_inline(document, comm):
     assert pane._models == {}
 
 
+def test_vega_replaces_named_column_source_with_inline_data(document, comm):
+    spec = deepcopy(vega_inline_example)
+    name = spec['data']['name']
+    pane = Vega(dict(spec, datasets={name: [{'value': 1}]}))
+    model = pane.get_root(document, comm=comm)
+    assert name in model.data_sources
+
+    pane.object = spec
+
+    assert model.data_sources == {}
+    assert model.data['datasets'] == spec['datasets']
+
+
 def test_vega_lite_4_selection_spec(document, comm):
     vega = Vega(vega4_selection_example)
     assert vega._selections == {'brush': 'interval'}
