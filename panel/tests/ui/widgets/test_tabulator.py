@@ -2047,6 +2047,21 @@ def test_tabulator_selection_selectable_disabled(page, df_mixed):
         assert 'tabulator-selected' not in rows.nth(i).get_attribute('class')
 
 
+def test_tabulator_change_selectable(page, df_mixed):
+    widget = Tabulator(df_mixed)
+    serve_component(page, widget)
+    selectable = page.locator('.tabulator-row.tabulator-selectable')
+    expect(selectable).to_have_count(len(df_mixed))
+
+    widget.selectable = False
+    expect(selectable).to_have_count(0)
+    expect(page.locator('.tabulator-row')).to_have_count(len(df_mixed))
+
+    widget.selectable = True
+    selectable.first.click()
+    wait_until(lambda: widget.selection == [0], page)
+
+
 def test_tabulator_selectable_disabled_rows_not_marked_selectable(page, df_mixed):
     widget = Tabulator(df_mixed, selectable=False)
 
@@ -2310,6 +2325,23 @@ def test_tabulator_row_content(page, df_mixed, embed_content):
 
         expected_expanded.remove(i)
         wait_until(lambda: widget.expanded == expected_expanded, page)
+
+
+def test_tabulator_update_expand_column(page, df_mixed):
+    widget = Tabulator(df_mixed)
+    serve_component(page, widget)
+    expect(page.locator('.tabulator-row')).to_have_count(len(df_mixed))
+
+    widget.row_content = lambda row: f"Detail: {row['str']}"
+    cells = page.locator('.tabulator-cell.pnx-expand')
+    expect(cells).to_have_count(len(df_mixed))
+    cells.first.click()
+    detail = page.get_by_text(f"Detail: {df_mixed.iloc[0]['str']}")
+    expect(detail).to_be_visible()
+
+    widget.row_content = None
+    expect(cells).to_have_count(0)
+    expect(detail).to_have_count(0)
 
 
 def test_tabulator_row_content_expand_cell_class_and_aria(page, df_mixed):

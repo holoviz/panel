@@ -235,6 +235,7 @@ class Vizzu(_BundledJSComponent, Pane, SyncableData):
     def _get_properties(self, doc: Document | None) -> dict[str, t.Any]:
         props = super()._get_properties(doc)
         props["data"]._source = ColumnDataSource(data=self._data)
+        props["data"]._source.selected.indices = self.selection
         props["_data_aliases"] = ["animation", "config", "duration", "style", "tooltip"]
         sizing_mode = props.get("sizing_mode") or self.sizing_mode
         if props.get("width") is None and sizing_mode not in _STRETCH_WIDTH:

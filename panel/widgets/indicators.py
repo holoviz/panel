@@ -1276,6 +1276,7 @@ class Trend(SyncableData, Indicator):
         props = super()._init_params()
         self._processed, self._data = self._get_data()
         props['source'] = ColumnDataSource(data=self._data)
+        props['source'].selected.indices = self.selection
         return props
 
     @param.depends('plot_y', watch=True)

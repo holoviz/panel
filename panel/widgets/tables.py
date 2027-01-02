@@ -759,7 +759,7 @@ class BaseTable(ReactiveData, Widget):
         self._data = {k: _convert_datetime_array_ignore_list(v) for k, v in data.items()}
 
     @updating
-    def _update_cds(self, *events: param.parameterized.Event):
+    def _sync_cds(self, *events: param.parameterized.Event):
         self._refresh_data()
         named_events = {e.name: e for e in events}
         msg = {'data': self._data}
@@ -2052,10 +2052,11 @@ class Tabulator(BaseTable):
     ]
 
     _config_params: t.ClassVar[list[str]] = [
-        'frozen_columns', 'groups', 'selectable', 'hierarchical', 'sortable'
+        'frozen_columns', 'groups', 'header_align', 'header_tooltips', 'hierarchical',
+        'row_content', 'selectable', 'sortable', 'title_formatters'
     ]
 
-    _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params
+    _manual_params: t.ClassVar[list[str]] = BaseTable._manual_params + _config_params + ['text_align']
 
     _priority_changes: t.ClassVar[list[str]] = ['data', 'filters']
     _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'theme')
@@ -2321,6 +2322,10 @@ class Tabulator(BaseTable):
                 # If no tabulator editor/formatter was changed we can skip
                 # update to config
                 return
+        if event.name in ('value', 'show_index'):
+            model.indexes = self.indexes
+        elif event.name == 'selectable':
+            model.select_mode = self._get_select_mode()
         model.configuration = self._get_configuration(model.columns)
         if event.name == 'value':
             model.editable = not self.disabled and not (
@@ -2461,6 +2466,11 @@ class Tabulator(BaseTable):
                 p for p in s if p[0] != 'width'
             ]
         return {'id': uuid.uuid4().hex, 'data': styles}
+
+    def _get_select_mode(self):
+        if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
+            return 'checkbox'
+        return self.selectable
 
     def _get_selectable(self):
         if self.value is None or self.selectable_rows is None:
@@ -2651,7 +2661,7 @@ class Tabulator(BaseTable):
             return
         super()._stream(stream, rollover)
         self._update_style()
-        self._update_selectable()
+        self._update_selectable_rows()
         self._update_children()
 
     def stream(self, stream_value, rollover=None, reset_index=True, follow=True):
@@ -2734,7 +2744,7 @@ class Tabulator(BaseTable):
             return
         super()._patch(patch)
         self._update_style()
-        self._update_selectable()
+        self._update_selectable_rows()
 
     def _update_cds(self, *events):
         if any(e.obj is self and e.name == 'filters' for e in events):
@@ -2768,9 +2778,9 @@ class Tabulator(BaseTable):
             self._update_children(*events, data=self._data)
         self._update_selected()
         self._update_style(recompute)
-        self._update_selectable()
+        self._update_selectable_rows()
 
-    def _update_selectable(self):
+    def _update_selectable_rows(self):
         selectable = self._get_selectable()
         for ref, (model, _) in self._models.copy().items():
             self._apply_update([], {'selectable_rows': selectable}, model, ref)
@@ -2941,10 +2951,7 @@ class Tabulator(BaseTable):
             page_size = self.page_size or self.initial_page_size
             properties['max_page'] = self._max_page(length, page_size)
             properties['row_count'] = length
-        if isinstance(self.selectable, str) and self.selectable.startswith('checkbox'):
-            properties['select_mode'] = 'checkbox'
-        else:
-            properties['select_mode'] = self.selectable
+        properties['select_mode'] = self._get_select_mode()
         return properties
 
     def _process_param_change(self, params):
