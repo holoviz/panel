@@ -2800,7 +2800,7 @@ class Tabulator(BaseTable):
             indices = []
             if indexed:
                 index = self.value.iloc[self.selection].index
-                for ind in index.values:
+                for ind in index:
                     try:
                         iloc = self._processed.index.get_loc(ind)
                         self._validate_iloc(ind, iloc)
@@ -2894,7 +2894,7 @@ class Tabulator(BaseTable):
             index = self._processed.iloc[[start+ind for ind in indexes]].index
         except IndexError:
             index = self._processed.iloc[[]].index
-        for v in index.values:
+        for v in index:
             try:
                 iloc = self.value.index.get_loc(v)
                 self._validate_iloc(v, iloc)

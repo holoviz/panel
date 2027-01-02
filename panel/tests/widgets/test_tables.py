@@ -5007,6 +5007,21 @@ def test_header_filter_tz_aware_datetime_uses_column_timezone(op, expected, tz, 
     assert list(widget.current_view['j']) == expected
 
 
+def test_tabulator_selection_with_tz_aware_index(document, comm):
+    index = pd.date_range('2024-01-01', periods=3, tz='Europe/Berlin', name='dt')
+    widget = Tabulator(
+        pd.DataFrame({'j': range(3)}, index=index), pagination='remote',
+        sorters=[{'field': 'j', 'dir': 'desc'}]
+    )
+    model = widget.get_root(document, comm)
+
+    widget.selection = [2]
+    assert model.source.selected.indices == [0]
+
+    widget._process_events({'indices': [1]})
+    assert widget.selection == [1]
+
+
 def test_header_filter_tz_aware_datetime_keeps_explicit_offset():
     df = pd.DataFrame({'dt': pd.date_range('2024-01-01', periods=3, tz='Europe/Berlin'), 'j': range(3)})
     widget = Tabulator(df)
