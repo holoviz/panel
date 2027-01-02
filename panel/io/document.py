@@ -1635,11 +1635,25 @@ def _release_worker_hold(doc: Document, entry: _Hold) -> None:
         events = _take_held_events(doc, unhold=True)
     retrigger_events(doc, _suppress_property_callbacks(events))
 
+def _capture_data(event: DocumentChangedEvent) -> None:
+    """
+    Keeps the columns as they were when they were replaced. Bokeh reads
+    them when the event is written, by which time rows streamed since
+    would be included and then added again by their own event. Arrays are
+    not copied, since streaming replaces them and patches can be reapplied.
+    """
+    if isinstance(event, ColumnDataChangedEvent) and event.data is None:
+        event.data = {
+            col: list(values) if isinstance(values, list) else values
+            for col, values in getattr(event.model, event.attr).items()
+        }
+
 def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEvent) -> None:
     """Queue before Bokeh invokes model or document callbacks, not at patch delivery."""
     doc = self._document()
     if doc is None:
         return
+    _capture_data(event)
     if self._hold or doc in _IN_THREADED_HOLD.get():
         entry = _document_hold(doc)
         with entry.lock:

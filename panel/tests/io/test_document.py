@@ -12,6 +12,7 @@ from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import param
 import pytest
 import tornado.ioloop
@@ -23,7 +24,7 @@ from bokeh.document.events import (
     MessageSentEvent, ModelChangedEvent, TitleChangedEvent,
 )
 from bokeh.models import (
-    Column as BkColumn, Div, ImportedStyleSheet, Range1d,
+    Column as BkColumn, ColumnDataSource, Div, ImportedStyleSheet, Range1d,
 )
 from bokeh.plotting import figure
 from bokeh.protocol import Protocol
@@ -912,6 +913,27 @@ def test_write_events_with_nothing_to_write():
     assert write_events(doc, [conn], []) == []
     assert write_events(doc, [], [object()]) == []
     assert not conn.protocol.created
+
+
+@pytest.mark.parametrize('column', [list, np.array])
+@pytest.mark.parametrize('policy', ['combine', 'collect'])
+def test_rows_streamed_after_replacing_data_are_sent_once(column, policy):
+    source = ColumnDataSource(data={'x': column([1])})
+    doc = Document()
+    doc.add_root(source)
+    client = Document.from_json(doc.to_json())
+    events = []
+    doc.on_change(events.append)
+
+    with hold(doc, policy=policy):
+        source.data = {'x': column([1, 2])}
+        source.stream({'x': [3]})
+        source.patch({'x': [(0, 5)]})
+        source.stream({'x': [4]}, rollover=3)
+
+    Protocol().create('PATCH-DOC', events).apply_to_document(client)
+    assert list(source.data['x']) == [2, 3, 4]
+    assert list(client.roots[0].data['x']) == [2, 3, 4]
 
 
 @pytest.mark.asyncio
