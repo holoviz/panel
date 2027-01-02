@@ -1060,12 +1060,18 @@ def link_axes(root_view, root_model, changed=None, old_models=None):
 Viewable._preprocessing_hooks.append(link_axes)
 Viewable._preprocessing_hooks.append(find_links)
 
+class _StaticDependency(param.Parameterized):
+
+    value = param.Parameter()
+
 def _hvplot_interactive_transform(obj):
     if 'hvplot.interactive' not in sys.modules:
         return obj
     from hvplot.interactive import Interactive
     if not isinstance(obj, Interactive):
         return obj
-    return bind(lambda *_: obj.eval(), *obj._params)
+    # Param only resolves references which have at least one dependency
+    params = obj._params or [_StaticDependency().param.value]
+    return bind(lambda *_: obj.eval(), *params)
 
 register_reference_transform(_hvplot_interactive_transform)

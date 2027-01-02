@@ -287,6 +287,22 @@ def test_interactive_pane_empty_with_design(document):
 
 
 @hv_available
+@pytest.mark.parametrize('component,pname', [
+    (pn.widgets.Tabulator, 'value'), (pn.pane.DataFrame, 'object')
+])
+def test_hvplot_interactive_without_params_as_reference(component, pname):
+    pd = pytest.importorskip('pandas')
+    pytest.importorskip('hvplot.pandas')
+    df = pd.DataFrame({'A': [1, 2, 3], 'B': [4, 5, 6]})
+
+    obj = component(df.interactive())
+    pd.testing.assert_frame_equal(getattr(obj, pname), df)
+
+    setattr(obj, pname, df.interactive().head(n=2))
+    pd.testing.assert_frame_equal(getattr(obj, pname), df.head(2))
+
+
+@hv_available
 def test_holoviews_widgets_from_dynamicmap(document, comm):
     range_dim = hv.Dimension('A', range=(0, 10.))
     range_step_dim = hv.Dimension('B', range=(0, 10.), step=0.2)
