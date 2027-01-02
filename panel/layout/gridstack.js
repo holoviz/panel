@@ -1,6 +1,7 @@
 import {GridStack} from "gridstack"
 
-export function render({model, el, view}) {
+export function render({model, host, view}) {
+  const el = host.content_el
   const container = document.createElement("div")
   // GridStack writes its own height. Measure the Panel container instead.
   el.classList.remove("grid-stack")
@@ -32,7 +33,7 @@ export function render({model, el, view}) {
   let nodes = new Map()
   let children = new Map()
   function mount() {
-    const items = model.get_child("_items")
+    const items = host.render_children("_items")
     children = new Map(model._item_ids.map((id, i) => [id, items[i]]))
     // ReactiveESM renders attached children after this callback.
     update(false)

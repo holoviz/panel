@@ -3524,6 +3524,160 @@ def _change_while_gated(page, root, obj, objects):
     page.evaluate("window.openGate()")
 
 
+def test_detached_component_host_subscription(page):
+    class Probe(JSComponent):
+        _esm = """
+        export function render({view, el}) {
+          const detached = new view.constructor({model: view.model.clone(), parent: null})
+          const {host} = detached
+          const stop = host.on('connection_lost', () => {})
+          stop()
+          if (host.document == null) el.textContent = 'detached'
+        }
+        """
+
+    serve_component(page, Probe())
+    expect(page.get_by_text('detached')).to_be_visible()
+
+
+def test_child_view_placement(page):
+    class Wrapper(JSComponent):
+        items = Children()
+        _esm = """
+        export function render({view, host}) {
+          const logical = {model: {kind: 'group'}}
+          const [root, nested] = host.children('items')
+          view.child_placement = id => {
+            if (id === root.id) return {parent: null, root: true}
+            if (id === nested.id) return {parent: logical, root: false}
+          }
+          host.content_el.append(...host.render_children('items'))
+        }
+        """
+
+    class Island(JSComponent):
+        _esm = """
+        export function render({host}) {
+          const parent = host.parent === null ? 'none' : host.parent.model.kind
+          host.content_el.textContent = [parent, host.is_root, host.is_document_root].join(':')
+        }
+        """
+
+    serve_component(page, Wrapper(items=[Island(), Island(), Island()]))
+    expect(page.get_by_text('none:true:true')).to_be_visible()
+    expect(page.get_by_text('group:false:false')).to_be_visible()
+    expect(page.get_by_text('Wrapper:false:false')).to_be_visible()
+
+
+def test_react_child_style_replaced_on_rerender(page):
+    class Badge(ReactComponent):
+        child = Child()
+        _esm = """
+        export function render({host, view}) {
+          const [margin, setMargin] = React.useState(0)
+          const child = host.render_children('child', {style: {margin: margin + 'px'}})
+          const rules = view.child_views[0].parent_style.css.match(/:host/g)
+          return <div>
+            <button onClick={() => setMargin(margin + 1)}>{margin}:{rules.length}</button>
+            {child}
+          </div>
+        }
+        """
+
+    serve_component(page, Badge(child=JSUpdate(text='item', css_classes=['badge-item'])))
+    button = page.get_by_role('button')
+    for margin in range(1, 4):
+        button.click()
+        expect(button).to_have_text(f'{margin}:1')
+        expect(page.locator('.badge-item')).to_have_css('margin', f'{margin}px')
+
+
+@pytest.mark.parametrize('shadow', [True, False])
+def test_react_host_style_and_layout(page, shadow):
+    class ThemedBox(ReactObjects):
+        _importmap = {'imports': {'@mui/material/': 'https://esm.sh/@mui/material@5.16.7/'}}
+
+    class Probe(ReactComponent):
+        _esm = """
+        export function render({model, host}) {
+          React.useEffect(() => {
+            const stop = model.on('layout', () => host.host_el.dataset.layout = 'yes')
+            host.invalidate_layout()
+            return stop
+          }, [])
+          const {parent, root} = host
+          const local = parent.style_root !== root.style_root && parent.parent === root
+          return <span>{[local, host.shares_style_root, host.style_root === parent.style_root,
+            host.overlay_root === host.content_el, host.page_el === root.content_el].join(':')}</span>
+        }
+        """
+
+    box = ThemedBox(objects=[Probe(use_shadow_dom=shadow)])
+    serve_component(page, ReactObjects(objects=[box]))
+    shared = str(not shadow).lower()
+    expect(page.get_by_text(f'true:{shared}:{shared}:true:true')).to_be_visible(timeout=15000)
+    expect(page.locator('[data-layout=yes]')).to_have_count(1)
+
+
+def test_react_external_style_root(page):
+    class External(ReactComponent):
+        _esm = """
+        export function render({host}) {
+          const style = document.createElement('style')
+          style.textContent = '#external { color: rgb(1, 2, 3) }'
+          host.style_root.append(style)
+          return <span>{host.content_el.id}</span>
+        }
+        """
+
+        def _get_properties(self, doc):
+            return dict(super()._get_properties(doc), root_node='#external')
+
+    serve_component(page, External())
+    expect(page.locator('#external')).to_have_text('external')
+    expect(page.locator('#external')).to_have_css('color', 'rgb(1, 2, 3)')
+
+
+def test_native_parent_repeated_child_ready(page):
+    """A Bokeh layout can reuse one child view for two positions."""
+    class Probe(JSComponent):
+        _esm = """
+        export function render({host}) {
+          const children = host.parent.child_elements()
+          host.content_el.textContent = [children.length, children[0] === children[1],
+            host.parent.children_ready()].join(':')
+        }
+        """
+
+    child = Probe()
+    serve_component(page, Row(child, child))
+    expect(page.get_by_text('2:true:true')).to_be_visible()
+
+
+def test_native_parent_readiness_and_css_basis(page):
+    class Slot(JSComponent):
+        items = Children()
+        _esm = """
+        export function render({view, host}) {
+          const [child] = view.child_views
+          const sizing = child.box_sizing.bind(child)
+          child.box_sizing = () => ({...sizing(), width_policy: 'fixed', width: '50%'})
+          host.content_el.append(...host.render_children('items', {direction: 'row'}))
+          const stop = host.parent.on_children_change(() => {
+            host.content_el.dataset.ready = String(host.parent.children_ready())
+            stop()
+          })
+        }
+        """
+
+    layout = Column(Slot(items=[JSUpdate(text='item', css_classes=['item-host'])]))
+    serve_component(page, layout)
+    expect(page.locator('.item-host')).to_have_css('flex-basis', '50%')
+    layout.append(JSUpdate(text='new'))
+    expect(page.get_by_text('new')).to_be_visible()
+    expect(page.locator('[data-ready=false]')).to_have_count(1)
+
+
 def test_children_change_while_a_later_sibling_initializes(page):
     column = Column(Markdown('Before'))
     parent = ReactObjects(objects=[column, GatedModule()])

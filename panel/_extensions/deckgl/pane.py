@@ -361,6 +361,19 @@ def _process_binary_data(data: dict[str, t.Any]) -> tuple[dict[str, np.ndarray],
     }
 
 
+def _process_image(image: np.ndarray) -> np.ndarray:
+    if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] not in (3, 4):
+        raise ValueError(
+            "BitmapLayer image must be a uint8 array of shape (height, width, 3) or "
+            f"(height, width, 4), got {image.dtype} array of shape {image.shape}."
+        )
+    # WebGL2 textures need an alpha channel, and copying lets the next update
+    # detect arrays that were modified in place.
+    rgba = np.full((*image.shape[:2], 4), 255, dtype=np.uint8)
+    rgba[..., :image.shape[2]] = image
+    return rgba
+
+
 def _normalize_bounds(
     bounds: Sequence[Sequence[float]] | Sequence[float],
 ) -> list[list[float]]:
@@ -753,12 +766,17 @@ class DeckGL(_BundledJSComponent, Pane):
             key = tuple(sorted(str(k) for k in source.data.keys()))
             source_columns[key].append((i, source))
 
-        unprocessed: list[tuple[dict[str, t.Any], dict[str, np.ndarray], dict[str, t.Any] | None]] = []
+        unprocessed: list[tuple[dict[str, t.Any], str, dict[str, np.ndarray], dict[str, t.Any] | None]] = []
         unused = list(sources)
         for layer in layers:
             data = layer.get("data")
+            prop = "data"
             binary_meta: dict[str, t.Any] | None = None
-            if _is_geo_interface(data):
+            if layer.get("@@type") == "BitmapLayer" and isinstance(layer.get("image"), np.ndarray):
+                prop = "image"
+                columns = {"image": _process_image(layer["image"])}
+                binary_meta = {"__panel_deckgl_image__": True}
+            elif _is_geo_interface(data):
                 layer["data"] = _geo_to_geojson(data)
                 continue
             elif _is_binary_data(data):
@@ -778,9 +796,9 @@ class DeckGL(_BundledJSComponent, Pane):
                 index, cds = existing.pop(0)
                 if binary_meta is not None:
                     binary_meta["source"] = index
-                    layer["data"] = binary_meta
+                    layer[prop] = binary_meta
                 else:
-                    layer["data"] = index
+                    layer[prop] = index
                 updates = {}
                 for col, values in columns.items():
                     if not cls._columns_equal(columns[col], cds.data[col]):
@@ -789,9 +807,9 @@ class DeckGL(_BundledJSComponent, Pane):
                     cds.data.update(updates)
                 unused.remove(cds)
             else:
-                unprocessed.append((layer, columns, binary_meta))
+                unprocessed.append((layer, prop, columns, binary_meta))
 
-        for layer, columns, binary_meta in unprocessed:
+        for layer, prop, columns, binary_meta in unprocessed:
             source_data = t.cast("DataDict", columns)
             if unused:
                 cds = unused.pop()
@@ -802,9 +820,9 @@ class DeckGL(_BundledJSComponent, Pane):
             idx = sources.index(cds)
             if binary_meta is not None:
                 binary_meta["source"] = idx
-                layer["data"] = binary_meta
+                layer[prop] = binary_meta
             else:
-                layer["data"] = idx
+                layer[prop] = idx
 
     @classmethod
     def _add_pydeck_encoders(cls) -> None:

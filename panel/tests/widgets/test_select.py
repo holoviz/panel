@@ -868,6 +868,29 @@ def test_nested_select_callable_mid_level(document, comm):
     assert select._max_depth == 3
 
 
+def test_nested_select_callable_in_later_branch(document, comm):
+    def list_levels(level, value):
+        return [f"{value['model']}_{value['var']}"]
+
+    select = NestedSelect(
+        options={"gfs": {"tmp": [1000]}, "name": {"pcp": list_levels}},
+        levels=["model", "var", "level"],
+    )
+    select.get_root(document, comm=comm)
+    assert select.value == {"model": "gfs", "var": "tmp", "level": 1000}
+
+    select.value = {"model": "name"}
+    assert select._widgets[1].options == ["pcp"]
+    assert select._widgets[2].options == ["name_pcp"]
+    assert select.value == {"model": "name", "var": "pcp", "level": "name_pcp"}
+
+    select._widgets[0].value = "gfs"
+    assert select.value == {"model": "gfs", "var": "tmp", "level": 1000}
+
+    select._widgets[0].value = "name"
+    assert select.value == {"model": "name", "var": "pcp", "level": "name_pcp"}
+
+
 def test_nested_select_dynamic_levels(document, comm):
     select = NestedSelect(
         options={
@@ -982,6 +1005,22 @@ def test_nested_select_layout_dict(document, comm):
     )
     assert isinstance(select._composite[0], GridBox)
     assert select._composite[0].ncols == 2
+
+
+def test_nested_select_layout_dict_preserved_on_options_update(document, comm):
+    layout = {"type": GridBox, "ncols": 2}
+    select = NestedSelect(
+        options={"Fruit": ["apple", "banana"], "Tree": ["oak", "pine"]},
+        levels=["Kind", "Name"],
+        layout=layout,
+    )
+    assert isinstance(select._composite[0], GridBox)
+    assert select._composite[0].ncols == 2
+
+    select.options = {"Bird": ["owl", "crow"]}
+    assert isinstance(select._composite[0], GridBox)
+    assert select._composite[0].ncols == 2
+    assert layout == {"type": GridBox, "ncols": 2}
 
 
 def test_nested_select_layout_dynamic_update(document, comm):
@@ -1409,6 +1448,17 @@ def test_cross_select_constructor():
     # Clear query
     cross_select._search[False].value_input = ''
     assert cross_select._lists[False].value == []
+
+
+@pytest.mark.parametrize('options', [['B', 'C'], {'B': 'B', 'C': 'C'}])
+def test_cross_select_drops_value_removed_from_options(options):
+    cross_select = CrossSelector(options=['A', 'B', 'C'], value=['A', 'B'])
+
+    cross_select.options = options
+
+    assert cross_select.value == ['B']
+    assert cross_select._lists[True].options == ['B']
+    assert cross_select._lists[False].options == ['C']
 
 
 def test_cross_select_move_selected_to_unselected():

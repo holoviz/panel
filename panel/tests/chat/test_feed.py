@@ -2357,3 +2357,18 @@ class TestChatFeedWhenBusy:
         assert [m.object for m in chat_feed.objects] == ["A", "B"]
         await callback.next_turn()
         await async_wait_until(lambda: not chat_feed.disabled)
+
+    def test_update_view_latest(self):
+        chat_feed = ChatFeed()
+        model = chat_feed.get_root()
+        feed_model = chat_feed._chat_log._models[model.ref["id"]][0]
+        assert chat_feed._chat_log.view_latest is True
+        assert feed_model.view_latest is True
+
+        chat_feed.view_latest = False
+        assert chat_feed._chat_log.view_latest is False
+        assert feed_model.view_latest is False
+
+        chat_feed.view_latest = True
+        assert chat_feed._chat_log.view_latest is True
+        assert feed_model.view_latest is True

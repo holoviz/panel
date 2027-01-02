@@ -811,6 +811,28 @@ def test_compute_sizing_mode_stretch_margin_four_tuple(dim, document, comm):
 
     assert new_props == {f'min_{dim}': 115, 'sizing_mode': f'stretch_{dim}'}
 
+@pytest.mark.parametrize('layout,scroll,min_height', [
+    (Column, False, 200),
+    (Column, True, 0),
+    (Column, 'y', 0),
+    (Column, 'y-auto', 0),
+    (Column, 'both', 0),
+    (Column, 'both-auto', 0),
+    (Column, 'x', 200),
+    (Column, 'x-auto', 200),
+    (Row, True, 100),
+    (Row, 'y-auto', 0),
+])
+def test_compute_sizing_mode_vertical_scroll_no_min_height(layout, scroll, min_height, document, comm):
+    panel = layout(
+        Markdown(height=100), Markdown(height=100),
+        scroll=scroll, sizing_mode='stretch_height'
+    )
+
+    root = panel.get_root(document, comm=comm)
+
+    assert root.min_height == min_height
+
 def test_compute_sizing_mode_explicit_sizing_mode_not_inherited(document, comm):
     md = Markdown('foo', sizing_mode='stretch_width')
     col = Column(md, sizing_mode='fixed')

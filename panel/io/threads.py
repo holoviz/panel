@@ -3,6 +3,7 @@ import asyncio
 # be registered before ours so that ours runs first
 import concurrent.futures.thread  # noqa: F401
 import logging
+import sys
 import threading
 import typing as t
 import weakref
@@ -22,10 +23,23 @@ _exit_hook_registered = False
 _started_threads: weakref.WeakSet['StoppableThread'] = weakref.WeakSet()
 
 
+def _leaving_prompt() -> bool:
+    if not hasattr(sys, 'ps1'):
+        return False
+    # IPython also sets ps1 when it only runs a script
+    ipython = sys.modules.get('IPython')
+    shell = ipython.get_ipython() if ipython else None
+    return getattr(getattr(shell, 'parent', None), 'interact', True)
+
+
 def _join_threads_at_exit() -> None:
+    stop = _leaving_prompt()
     while threads := [thread for thread in list(_started_threads) if thread.is_alive()]:
         for thread in threads:
-            thread.join()
+            if stop and not thread._shutdown_task:
+                thread.stop()
+            else:
+                thread.join()
 
 
 def _register_exit_hook() -> None:

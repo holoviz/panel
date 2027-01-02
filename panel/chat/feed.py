@@ -530,11 +530,15 @@ class ChatFeed(ListPanel):
                 "use a dict of the options instead."
             )
 
-    @param.depends("load_buffer", "auto_scroll_limit", "scroll_button_threshold", watch=True)
+    @param.depends(
+        "load_buffer", "auto_scroll_limit", "scroll_button_threshold", "view_latest",
+        watch=True,
+    )
     def _update_chat_log_params(self):
         self._chat_log.load_buffer = self.load_buffer
         self._chat_log.auto_scroll_limit = self.auto_scroll_limit
         self._chat_log.scroll_button_threshold = self.scroll_button_threshold
+        self._chat_log.view_latest = self.view_latest
 
     @param.depends("card_params", watch=True)
     def _update_card_params(self):
