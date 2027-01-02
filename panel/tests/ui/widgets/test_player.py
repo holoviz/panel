@@ -143,6 +143,17 @@ def test_player_visible_loop_options(page):
     expect(page.locator(".once")).to_be_hidden()
 
 
+def test_discrete_player_reorder_options(page):
+    player = DiscretePlayer(options=['Jan', 'Feb', 'Mar'], value='Feb')
+    serve_component(page, player)
+
+    slider = page.locator('input[type="range"]')
+    expect(slider).to_have_value('1')
+
+    player.options = ['Dec', 'Mar', 'Jan', 'Feb']
+    expect(slider).to_have_value('3')
+
+
 def test_player_scale_buttons(page):
     player = Player(scale_buttons=2)
     serve_component(page, player)

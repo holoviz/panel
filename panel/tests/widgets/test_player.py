@@ -26,6 +26,23 @@ def test_discrete_player(document, comm):
     assert widget.value == 3
 
 
+def test_discrete_player_reorder_options(document, comm):
+    player = DiscretePlayer(options=['Jan', 'Feb', 'Mar'], value='Feb')
+    model = player.get_root(document, comm=comm)
+    assert model.value == 1
+
+    player.options = ['Mar', 'Jan', 'Feb']
+    assert player.value == 'Feb'
+    assert model.value == 2
+    assert model.value_throttled == 2
+
+    player.options = ['Dec', 'Mar', 'Jan', 'Feb']
+    assert player.value == 'Feb'
+    assert model.value == 3
+    assert model.value_throttled == 3
+    assert model.end == 3
+
+
 @pytest.mark.parametrize('options', [[], {}])
 def test_discrete_player_clear_options(options, document, comm):
     player = DiscretePlayer(options=['a', 'b'], value='b')
