@@ -18,9 +18,10 @@ from collections import deque
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import copy
 from functools import partial, wraps
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 
 from bokeh.application.application import SessionContext
+from bokeh.core.property.wrappers import PropertyValueColumnData
 from bokeh.document.callbacks import (
     DocumentCallbackManager, _combine_document_events, invoke_with_curdoc,
 )
@@ -73,6 +74,9 @@ _DOC_STATE_REGISTRIES = tuple(
     )
 )
 _MODEL_CHANGE_EVENTS = (ModelChangedEvent, ColumnDataChangedEvent, ColumnsStreamedEvent, ColumnsPatchedEvent)
+_DATA_CHANGES: WeakKeyDictionary[Model, WeakSet[DocumentChangedEvent]] = WeakKeyDictionary()
+_DATA_CHANGES_LOCK = threading.Lock()
+_STREAMED: WeakSet[DocumentChangedEvent] = WeakSet()
 _HOLD_POLICY: WeakKeyDictionary[Document, HoldPolicyType] = WeakKeyDictionary()
 _COMM_VIEWS: WeakKeyDictionary[Document, object] = WeakKeyDictionary()
 
@@ -1635,25 +1639,52 @@ def _release_worker_hold(doc: Document, entry: _Hold) -> None:
         events = _take_held_events(doc, unhold=True)
     retrigger_events(doc, _suppress_property_callbacks(events))
 
-def _capture_data(event: DocumentChangedEvent) -> None:
+def _reads_live_data(event: DocumentChangedEvent) -> bool:
+    if isinstance(event, ColumnDataChangedEvent):
+        return event.data is None
+    return isinstance(event, ModelChangedEvent) and isinstance(event.new, PropertyValueColumnData)
+
+def _track_data_change(event: DocumentChangedEvent) -> None:
+    if _reads_live_data(event):
+        with _DATA_CHANGES_LOCK:
+            _DATA_CHANGES.setdefault(event.model, WeakSet()).add(event)  # type: ignore[attr-defined]
+
+def _separate_streamed_rows(event: DocumentChangedEvent) -> None:
     """
-    Keeps the columns as they were when they were replaced. Bokeh reads
-    them when the event is written, by which time rows streamed since
-    would be included and then added again by their own event. Arrays are
-    not copied, since streaming replaces them and patches can be reapplied.
+    Takes streamed rows back out of earlier changes to the same data.
+
+    Bokeh reads replaced columns when it writes the change, so one that is
+    still waiting would include the rows, which the stream then adds again.
+    Only data that is streamed to is copied, since copying it whenever it
+    is replaced would keep every version alive until it is written.
     """
-    if isinstance(event, ColumnDataChangedEvent) and event.data is None:
-        event.data = {
-            col: list(values) if isinstance(values, list) else values
-            for col, values in getattr(event.model, event.attr).items()
-        }
+    if not isinstance(event, ColumnsStreamedEvent) or event.model not in _DATA_CHANGES:
+        return
+    with _DATA_CHANGES_LOCK:
+        # Releasing a hold can trigger the same event again.
+        if event in _STREAMED:
+            return
+        _STREAMED.add(event)
+        changes = [change for change in _DATA_CHANGES.pop(event.model) if _reads_live_data(change)]
+    if not changes:
+        return
+    columns = {
+        col: values[:max(len(values) - len(event.data[col]), 0)] if col in event.data else values
+        for col, values in getattr(event.model, event.attr).items()
+    }
+    for change in changes:
+        if isinstance(change, ColumnDataChangedEvent):
+            change.data = columns
+        else:
+            change.new = columns
 
 def _trigger_on_change(self: DocumentCallbackManager, event: DocumentChangedEvent) -> None:
     """Queue before Bokeh invokes model or document callbacks, not at patch delivery."""
     doc = self._document()
     if doc is None:
         return
-    _capture_data(event)
+    _track_data_change(event)
+    _separate_streamed_rows(event)
     if self._hold or doc in _IN_THREADED_HOLD.get():
         entry = _document_hold(doc)
         with entry.lock:
@@ -1681,6 +1712,7 @@ def _invoke_change_callbacks(doc: Document, event: DocumentChangedEvent) -> None
             # Queue before user callbacks can make further changes or push the document.
             patch = copy(event)
             patch.callback_invoker = None
+            _track_data_change(patch)
             with _document_hold(doc).lock:
                 _combine_document_events(patch, patches)
     if event.callback_invoker is not None:

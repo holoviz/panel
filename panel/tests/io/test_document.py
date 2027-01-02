@@ -915,9 +915,24 @@ def test_write_events_with_nothing_to_write():
     assert not conn.protocol.created
 
 
+def _replace(source, column):
+    source.data = {'x': column([1, 2])}
+
+
+def _replace_column(source, column):
+    source.data['x'] = column([1, 2])
+
+
+def _remove_column(source, column):
+    source.data = {'x': column([1, 2]), 'y': column([1, 2])}
+    source.remove('y')
+
+
+@pytest.mark.parametrize('change', [_replace, _replace_column, _remove_column])
 @pytest.mark.parametrize('column', [list, np.array])
 @pytest.mark.parametrize('policy', ['combine', 'collect'])
-def test_rows_streamed_after_replacing_data_are_sent_once(column, policy):
+@pytest.mark.parametrize('rollover', [None, 2, 3])
+def test_rows_streamed_after_changing_data_are_sent_once(change, column, policy, rollover):
     source = ColumnDataSource(data={'x': column([1])})
     doc = Document()
     doc.add_root(source)
@@ -926,14 +941,45 @@ def test_rows_streamed_after_replacing_data_are_sent_once(column, policy):
     doc.on_change(events.append)
 
     with hold(doc, policy=policy):
-        source.data = {'x': column([1, 2])}
-        source.stream({'x': [3]})
+        change(source, column)
+        source.stream({'x': [3]}, rollover=rollover)
         source.patch({'x': [(0, 5)]})
-        source.stream({'x': [4]}, rollover=3)
+        source.stream({'x': [4, 6, 7]}, rollover=rollover)
+        change(source, column)
+        source.stream({'x': [8]}, rollover=rollover)
 
     Protocol().create('PATCH-DOC', events).apply_to_document(client)
-    assert list(source.data['x']) == [2, 3, 4]
-    assert list(client.roots[0].data['x']) == [2, 3, 4]
+    data = client.roots[0].data
+    assert list(data) == list(source.data)
+    assert list(data['x']) == list(source.data['x']) == [1, 2, 8][-(rollover or 3):]
+
+
+def test_rows_streamed_after_replacing_data_are_pushed_once_in_notebooks():
+    source = ColumnDataSource(data={'x': [1]})
+    doc = Document()
+    doc.add_root(source)
+    client = Document.from_json(doc.to_json())
+    patches = []
+    doc._panel_notebook_patches = ('comm', patches)
+    source.data = {'x': [1, 2]}
+    source.stream({'x': [3]})
+    source.stream({'x': [4]})
+    Protocol().create('PATCH-DOC', patches).apply_to_document(client)
+    assert client.roots[0].data['x'] == source.data['x'] == [1, 2, 3, 4]
+
+
+def test_notebooks_only_keep_the_latest_replaced_data():
+    source = ColumnDataSource(data={'x': [1]})
+    doc = Document()
+    doc.add_root(source)
+    doc._panel_notebook_patches = ('comm', [])
+    column = np.arange(3)
+    ref = weakref.ref(column)
+    source.data = {'x': column}
+    del column
+    source.data = {'x': np.arange(4)}
+    gc.collect()
+    assert ref() is None
 
 
 @pytest.mark.asyncio
