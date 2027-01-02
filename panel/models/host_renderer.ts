@@ -56,6 +56,7 @@ class Children {
   elements = new Map<string, HTMLElement>()
   listeners = new Set<() => void>()
   snapshot: HTMLElement[] = []
+  rendered = new Map<string, {slots: Slot[], options: ChildOptions, output: any}>()
   portals?: Map<string, {el: HTMLElement, options: ChildOptions}>
   finish_update?: () => void
 
@@ -122,13 +123,22 @@ class Children {
   render_children(name: string, options: ChildOptions = {}): any {
     const {model} = this
     if (!(model instanceof ReactiveESM) || !model.children.includes(name)) { return undefined }
-    const nodes = this.list(name).map(slot => {
+    const slots = this.list(name)
+    const previous = this.rendered.get(name)
+    // Effects depend on the children, so they must only change when the children do.
+    if (previous != null && is_equal(previous.options, options) && previous.slots.length === slots.length &&
+        slots.every(({key, model}, i) => key === previous.slots[i].key && model === previous.slots[i].model)) {
+      return previous.output
+    }
+    const nodes = slots.map(slot => {
       if (this.portals == null) { return this.node(slot, options) }
       const portal = this.portal(slot.key)
       portal.options = options
       return portal.el
     })
-    return Array.isArray(model.data[name]) ? nodes : nodes[0]
+    const output = Array.isArray(model.data[name]) ? nodes : nodes[0]
+    if (this.portals == null) { this.rendered.set(name, {slots, options, output}) }
+    return output
   }
 }
 
@@ -421,7 +431,8 @@ export class HostRenderer {
         parent.notify()
         entry.notify()
       })
-      return {ref: bind, className: [...model.css_classes, class_name].join(" "), "data-pn-host": ""}
+      const own = model instanceof ReactiveESM && !model.css_classes.includes(class_name) ? class_name : undefined
+      return {ref: bind, className: [...model.css_classes, class_name].join(" "), "data-pn-host": "", "data-pn-class": own}
     }
 
     function Native(props: NodeProps): any {

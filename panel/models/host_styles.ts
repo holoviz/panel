@@ -5,6 +5,7 @@ import {GlobalImportedStyleSheet, GlobalInlineStyleSheet, ImportedStyleSheet, In
 import type {LayoutDOM, DOMBoxSizing} from "@bokehjs/models/layouts/layout_dom"
 
 import {resource_url} from "./resources"
+import {ReactiveESM} from "./reactive_esm"
 import {flex_style} from "./component_host"
 import type {ChildOptions} from "./component_host"
 
@@ -106,16 +107,23 @@ export function style_box(el: HTMLElement, previous: Record<string, string>, mod
 // The box is both the host and the container of a component, and a scoped
 // selector does not match the element it is scoped to by itself.
 function own_class(name: string): RegExp {
-  return new RegExp(`\\.${CSS.escape(name)}(?![\\w-])(?=[^{}]*\\{)`, "g")
+  return new RegExp(`\\.${CSS.escape(name)}(?![\\w-]|:where\\(:not\\()(?=[^{}]*\\{)`, "g")
 }
 
-function scoped(css: string, selector: string, name?: string): string {
+// Outside a hosted tree that class sits inside the host, so :host(.name) skips it.
+function host_classes(selector: string): string {
+  return selector.replace(/\.(-?[_a-zA-Z][\w-]*)/g, '$&:where(:not([data-pn-class="$1"]))')
+}
+
+function scoped(css: string, selector: string, name?: string, layer = false): string {
   const scope = "CSSScopeRule" in window
   const root = selector === ":host"
   const host = scope ? ":scope" : "&"
   const arg = root ? ":host" : ":is"
-  const named = name == null ? css : css.replace(own_class(name), `:is(${host}, :where(${host}) $&)`)
-  const body = named.replace(/:host\b(\()?/g, (_, open) => open != null ? `${host}${arg}(` : host)
+  const hosted = css.replace(/:host\b(?:\(((?:[^()]|\([^()]*\))*)\))?/g, (_, inner) => (
+    inner == null ? host : `${host}${arg}(${root ? inner : host_classes(inner)})`
+  ))
+  const body = name == null ? hosted : hosted.replace(own_class(name), `:is(${host}, :where(${host}) $&)`)
   // These rules cannot live inside a style or scope rule.
   const outer: string[] = []
   let inner = body
@@ -129,7 +137,8 @@ function scoped(css: string, selector: string, name?: string): string {
     inner = rules.join("\n")
   }
   const prefix = scope ? `@scope (${selector}) to ([data-pn-host], .child-wrapper)` : selector
-  return `${outer.join("\n")}\n${prefix} { ${inner} }`
+  const rules = `${prefix} { ${inner} }`
+  return `${outer.join("\n")}\n${layer ? `@layer pn-bundle { ${rules} }` : rules}`
 }
 
 // Bokeh caches one global DOM sheet per model, even across host roots.
@@ -147,12 +156,12 @@ export class HostStyles {
   install(root: ShadowRoot | HTMLHeadElement, el: HTMLElement, model: LayoutDOM, class_name: string | null, bundle?: string | null, imported = false): () => void {
     const keys: (string | StyleSheet)[] = []
     const ids: string[] = []
-    const install = (css: string, path?: string) => {
+    const install = (css: string, path?: string, layer = false) => {
       const url = path == null ? null : new URL(resource_url(path), this.base).href
       const shadow_host = root instanceof ShadowRoot && root.host === el
       // Only inline rules, so that components keep sharing imported bundles.
       const name = !shadow_host && url == null && class_name != null && own_class(class_name).test(css) ? class_name : undefined
-      const key = (shadow_host ? "root:" : `child:${name ?? ""}:`) + (url ?? css)
+      const key = (shadow_host ? "root:" : `child:${name ?? ""}:`) + (layer ? "layer:" : "") + (url ?? css)
       let sheet = this.sheets.get(key)
       if (sheet == null) {
         const id = `s${next_sheet++}`
@@ -162,7 +171,7 @@ export class HostStyles {
         this.sheets.set(key, sheet)
         root.append(style)
         if (url == null) {
-          style.textContent = scoped(css, selector, name)
+          style.textContent = scoped(css, selector, name, layer)
         } else {
           const done = sheet.done = this.begin()
           fetch(url).then(response => {
@@ -174,7 +183,7 @@ export class HostStyles {
               if (/^(?:#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(path) || !URL.canParse(path, url)) { return match }
               return `url("${new URL(path, url).href}")`
             })
-            style.textContent = scoped(absolute, selector)
+            style.textContent = scoped(absolute, selector, undefined, layer)
           }).catch(error => console.warn(`Could not load stylesheet ${url}`, error)).finally(done)
         }
       }
@@ -182,7 +191,9 @@ export class HostStyles {
       keys.push(key)
       ids.push(sheet.id)
     }
-    if (bundle != null && bundle !== "") { install(imported ? "" : bundle, imported ? bundle : undefined) }
+    // A scoped rule beats an unscoped one of equal specificity, whatever their
+    // order. The layer keeps a bundle below the styles a component renders.
+    if (bundle != null && bundle !== "") { install(imported ? "" : bundle, imported ? bundle : undefined, model instanceof ReactiveESM) }
     for (const source of model.stylesheets) {
       if (source instanceof GlobalImportedStyleSheet || source instanceof GlobalInlineStyleSheet) {
         const count = global_counts.get(source) ?? 0

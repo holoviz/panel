@@ -489,6 +489,45 @@ def test_hosted_stylesheet_selects_its_own_class(page, nesting):
     expect(page.get_by_text('plain')).not_to_have_css('color', 'rgb(1, 2, 3)')
 
 
+def test_hosted_host_selector_skips_the_components_own_class(page):
+    class OwnClass(HostedBox):
+        _stylesheets = [':host(.own-class) { outline: 4px solid red } :host(.mine) { opacity: 0.5 }']
+
+    with config.set(hosted=True):
+        serve_component(page, HostedBox(items=[
+            OwnClass(css_classes=['mine']), OwnClass(css_classes=['own-class']),
+        ]))
+    boxes = page.locator('.own-class')
+    expect(boxes.nth(0)).to_have_css('opacity', '0.5')
+    expect(boxes.nth(0)).to_have_css('outline-style', 'none')
+    expect(boxes.nth(1)).to_have_css('outline-width', '4px')
+
+
+def test_hosted_children_only_change_when_the_model_does(page):
+    class Effects(HostedBox):
+        value = param.Integer()
+        _esm = """
+        export function render({model}) {
+          const [value] = model.useState('value')
+          const items = model.render_children('items', {direction: 'row'})
+          const runs = React.useRef(0)
+          React.useLayoutEffect(() => { model.set({runs: ++runs.current}) }, [items])
+          return <><i>{value}</i>{items}</>
+        }
+        """
+        runs = param.Integer()
+
+    effects = Effects(items=[HTML('first')])
+    with config.set(hosted=True):
+        serve_component(page, effects)
+    wait_until(lambda: effects.runs == 1, page)
+    effects.value = 2
+    expect(page.locator('i')).to_have_text('2')
+    effects.items = [*effects.items, HTML('second')]
+    expect(page.get_by_text('second')).to_be_visible()
+    wait_until(lambda: effects.runs == 2, page)
+
+
 def test_hosted_component_sizes_itself_after_layout(page):
     class SelfSized(HostedBox):
         _esm = """
