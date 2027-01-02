@@ -9,7 +9,7 @@ import typing as t
 
 from contextlib import contextmanager
 from copy import copy
-from functools import wraps
+from functools import cached_property, wraps
 from weakref import WeakKeyDictionary, WeakSet
 
 import numpy as np
@@ -136,14 +136,40 @@ def _rows_added_since(event: DocumentPatchedEvent, later: list[t.Any]) -> list[C
         return t.cast('list[ColumnsStreamedEvent]', added)
     return []
 
-def _has_all_changes_since(event: DocumentPatchedEvent, later: list[t.Any]) -> bool:
-    change = getattr(event, '_panel_change', None)
-    if change is None:
-        return False
-    latest = _DATA_CHANGES.get(event.model, 0)  # type: ignore[attr-defined]
-    if len(later) < latest - change:
-        return False
-    return {getattr(e, '_panel_change', None) for e in later}.issuperset(range(change + 1, latest + 1))
+class _DataChanges:
+    """The changes to one data source in a message."""
+
+    def __init__(self, source: Model):
+        self.events: list[t.Any] = []
+        self.seen = 0
+        # How many of the events there are up to the last that changes existing
+        # rows, or that adds or changes rows.
+        self.last_replaced = self.last_rows = 0
+        self.latest = _DATA_CHANGES.get(source, 0)
+
+    def add(self, event: t.Any) -> None:
+        self.events.append(event)
+        if not isinstance(event, ColumnsStreamedEvent) or event.rollover is not None:
+            self.last_replaced = len(self.events)
+        if isinstance(event, _ROW_EVENTS):
+            self.last_rows = len(self.events)
+
+    @cached_property
+    def missing(self) -> int:
+        """The latest change that is not in the message."""
+        numbers = {getattr(event, '_panel_change', None) for event in self.events}
+        number = self.latest
+        while number in numbers:
+            number -= 1
+        return number
+
+    def include_rows(self, event: DocumentPatchedEvent) -> bool:
+        """Whether rows are changed later, and every change since is in the message."""
+        change = getattr(event, '_panel_change', None)
+        if self.last_rows <= self.seen or change is None or change < self.missing:
+            return False
+        later = {getattr(e, '_panel_change', None) for e in self.events[self.seen:]}
+        return later.issuperset(range(change + 1, self.latest + 1))
 
 def separate_data_changes(events: Sequence[DocumentPatchedEvent]) -> list[DocumentPatchedEvent]:
     """
@@ -162,30 +188,32 @@ def separate_data_changes(events: Sequence[DocumentPatchedEvent]) -> list[Docume
         for event in events:
             if isinstance(event, ColumnsStreamedEvent) and event.model in _UNSENT_STREAMS:
                 _UNSENT_STREAMS[event.model].discard(event)
-    changes: dict[Model, list[t.Any]] = {}
+    changes: dict[Model, _DataChanges] = {}
     for event in events:
         if _changes_data(event):
-            changes.setdefault(event.model, []).append(event)  # type: ignore[attr-defined]
-    rows = {source for source, made in changes.items() if any(isinstance(e, _ROW_EVENTS) for e in made)}
-    position = dict.fromkeys(changes, 0)
+            source = event.model  # type: ignore[attr-defined]
+            if source not in changes:
+                changes[source] = _DataChanges(source)
+            changes[source].add(event)
     result: list[DocumentPatchedEvent] = []
     included: set[Model] = set()
     for event in events:
         if _changes_data(event):
             source = event.model  # type: ignore[attr-defined]
-            position[source] += 1
             if source in included:
                 continue
-            if _sends_live_data(event) and (source in rows or position[source] == len(changes[source])):
-                later = changes[source][position[source]:]
-                if added := _rows_added_since(event, later):
-                    event = _without_rows(t.cast('ColumnDataChangedEvent', event), added)
-                elif any(isinstance(e, _ROW_EVENTS) for e in later) and _has_all_changes_since(event, later):
-                    included.add(source)
-                    if isinstance(event, ColumnDataChangedEvent) and event.cols is not None:
-                        # What is dropped can affect the other columns too.
-                        event = copy(event)
-                        event.cols = None
+            made = changes[source]
+            made.seen += 1
+            if not _sends_live_data(event):
+                pass
+            elif made.seen == made.last_replaced and (added := _rows_added_since(event, made.events[made.seen:])):
+                event = _without_rows(t.cast('ColumnDataChangedEvent', event), added)
+            elif made.include_rows(event):
+                included.add(source)
+                if isinstance(event, ColumnDataChangedEvent) and event.cols is not None:
+                    # What is dropped can affect the other columns too.
+                    event = copy(event)
+                    event.cols = None
         result.append(event)
     return result
 
