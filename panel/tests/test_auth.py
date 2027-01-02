@@ -138,6 +138,28 @@ def test_login_rejects_code_without_state_cookie(url_state):
     assert not handler.get_authenticated_user.called
 
 
+@pytest.mark.parametrize('payload,expected_user', [
+    ({'user': ''}, None),
+    ({}, None),
+    ({'user': 'alice'}, 'alice'),
+])
+def test_set_auth_cookies_validates_user_claim(payload, expected_user):
+    handler = Mock()
+    handler._USER_KEY = 'user'
+    handler.request.protocol = 'https'
+    with config.set(cookie_secret=COOKIE_SECRET):
+        if expected_user is None:
+            with pytest.raises(HTTPError) as excinfo:
+                OAuthLoginHandler.set_auth_cookies(handler, payload, 'access-token')
+            assert excinfo.value.status_code == 401
+            handler.set_secure_cookie.assert_not_called()
+        else:
+            user = OAuthLoginHandler.set_auth_cookies(handler, payload, 'access-token')
+            assert user == expected_user
+            cookies = {call.args[0]: call.args[1] for call in handler.set_secure_cookie.call_args_list}
+            assert cookies['user'] == expected_user
+
+
 class _Request:
 
     def __init__(self, cookies, uri):
