@@ -1047,6 +1047,14 @@ class BaseTable(ReactiveData, Widget):
                 op, val = numeric_header_filter(col.dtype.kind, op, val)
             elif col.dtype.kind != 'O':
                 val = col.dtype.type(val)
+                # A timezone-aware datetime column compares against naive
+                # filter values. Interpret those values in the column's
+                # timezone so the comparison does not raise or silently
+                # return wrong results (#9585).
+                tz = getattr(col.dtype, 'tz', None)
+                if tz is not None and getattr(val, 'tzinfo', None) is None:
+                    # DST may skip or repeat the given time, e.g. midnight
+                    val = val.tz_localize(tz, ambiguous=True, nonexistent='shift_forward')
             if op == '=':
                 filters.append(col == val)
             elif op == '!=':
@@ -2811,7 +2819,7 @@ class Tabulator(BaseTable):
             indices = []
             if indexed:
                 index = self.value.iloc[self.selection].index
-                for ind in index.values:
+                for ind in index:
                     try:
                         iloc = self._processed.index.get_loc(ind)
                         self._validate_iloc(ind, iloc)
@@ -2905,7 +2913,7 @@ class Tabulator(BaseTable):
             index = self._processed.iloc[[start+ind for ind in indexes]].index
         except IndexError:
             index = self._processed.iloc[[]].index
-        for v in index.values:
+        for v in index:
             try:
                 iloc = self.value.index.get_loc(v)
                 self._validate_iloc(v, iloc)

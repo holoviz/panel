@@ -5143,6 +5143,61 @@ def test_header_filter_datetime_equals_keeps_that_timestamp():
     assert list(widget.current_view['dt']) == [pd.Timestamp('2023-01-01')]
 
 
+@pytest.mark.parametrize('pagination', ['local', 'remote', None])
+@pytest.mark.parametrize('as_index', [False, True])
+@pytest.mark.parametrize('tz', ['UTC', 'Europe/Berlin', 'US/Eastern'])
+@pytest.mark.parametrize(('op', 'expected'), [
+    ('=', [1]), ('!=', [0, 2]), ('<', [0]), ('<=', [0, 1]), ('>', [2]), ('>=', [1, 2]),
+])
+def test_header_filter_tz_aware_datetime_uses_column_timezone(op, expected, tz, as_index, pagination):
+    # https://github.com/holoviz/panel/issues/9585
+    df = pd.DataFrame({'dt': pd.date_range('2024-01-01', periods=3, tz=tz), 'j': range(3)})
+    widget = Tabulator(df.set_index('dt') if as_index else df, pagination=pagination)
+
+    widget.filters = [{'field': 'dt', 'type': op, 'value': '2024-01-02'}]
+
+    assert list(widget.current_view['j']) == expected
+
+
+def test_tabulator_selection_with_tz_aware_index(document, comm):
+    index = pd.date_range('2024-01-01', periods=3, tz='Europe/Berlin', name='dt')
+    widget = Tabulator(
+        pd.DataFrame({'j': range(3)}, index=index), pagination='remote',
+        sorters=[{'field': 'j', 'dir': 'desc'}]
+    )
+    model = widget.get_root(document, comm)
+
+    widget.selection = [2]
+    assert model.source.selected.indices == [0]
+
+    widget._process_events({'indices': [1]})
+    assert widget.selection == [1]
+
+
+def test_header_filter_tz_aware_datetime_keeps_explicit_offset():
+    df = pd.DataFrame({'dt': pd.date_range('2024-01-01', periods=3, tz='Europe/Berlin'), 'j': range(3)})
+    widget = Tabulator(df)
+
+    widget.filters = [{'field': 'dt', 'type': '=', 'value': '2024-01-01T23:00:00Z'}]
+
+    assert list(widget.current_view['j']) == [1]
+
+
+@pytest.mark.parametrize(('tz', 'start', 'day'), [
+    # Midnight is skipped when DST starts
+    ('America/Santiago', '2024-09-07 12:00', '2024-09-08'),
+    # Midnight occurs twice when DST ends
+    ('America/Havana', '2025-11-01 12:00', '2025-11-02'),
+])
+def test_header_filter_tz_aware_datetime_on_dst_transition_day(tz, start, day):
+    df = pd.DataFrame({'dt': pd.date_range(start, periods=3).tz_localize(tz), 'j': range(3)})
+    widget = Tabulator(df)
+
+    widget.filters = [{'field': 'dt', 'type': '>=', 'value': day}]
+
+    assert list(widget.current_view['j']) == [1, 2]
+
+
 @pytest.mark.parametrize('aggs', [{}, {'Country': 'sum'}, {'Country': {'Int': 'sum', 'Float': 'mean'}}])
 def test_tabulator_aggregators(document, comm, df_agg, aggs):
     tabulator = Tabulator(df_agg, hierarchical=True, aggregators=aggs)
