@@ -716,7 +716,11 @@ export class DataTabulatorView extends HTMLBoxView {
 
   override after_resize(): void {
     super.after_resize()
-    if (this._is_scrolling || this._initializing || this.is_drawing) {
+    if (this._initializing || this._building) {
+      return
+    }
+    this.resize_table()
+    if (this._is_scrolling || this.is_drawing) {
       return
     }
     const w = this.el.clientWidth
@@ -800,6 +804,8 @@ export class DataTabulatorView extends HTMLBoxView {
     this._updating_scroll = true
     this.redraw(true, true)
     this._updating_scroll = false
+    this._last_after_resize_el_width = this.el.clientWidth
+    this._last_after_resize_el_height = this.el.clientHeight
     this._pending_scroll_restores += 1
     requestAnimationFrame(() => {
       this._initializing = false
@@ -1012,6 +1018,10 @@ export class DataTabulatorView extends HTMLBoxView {
   }
 
   tableBuilt(): void {
+    const {tableElement} = this.tabulator.rowManager
+    this._resize_observer.observe(tableElement)
+    this.tabulator.on("tableDestroyed", () => this._resize_observer.unobserve(tableElement))
+
     this.setSelection()
     this.renderChildren()
     this.setStyles()
@@ -1323,6 +1333,7 @@ export class DataTabulatorView extends HTMLBoxView {
       if (table !== this.tabulator || !rowEl || model !== this.get_child(index)) {
         return
       }
+      display(view.el)
       const neg_margin = rowEl.style.paddingLeft ? `-${rowEl.style.paddingLeft}` : "0"
       const prev_child = rowEl.children[rowEl.children.length-1]
       let viewEl
@@ -1336,25 +1347,32 @@ export class DataTabulatorView extends HTMLBoxView {
         viewEl = div({class: "row-content", style: {background_color: bg, margin_left: neg_margin, max_width: "100%", overflow_x: "hidden"}})
         rowEl.appendChild(viewEl)
       }
-      display(view.el)
       viewEl.appendChild(view.el)
       if (view.shadow_el.children.length === 0) {
         this.rerender_(view)
       }
       if (resize) {
         this._update_children()
-        this.resize_table()
+        this.invalidate_layout()
       }
     }, () => this._table_finished())
   }
 
+  /**
+   * Fits the table to its rows, whose content can change size at any time,
+   * e.g. because it loads late or a card in it opens.
+   */
   resize_table(): void {
-    if (this.tabulator.rowManager.renderer != null) {
-      try {
-        this.tabulator.rowManager.adjustTableSize()
-      } catch (e) {}
+    const {element, modules: {resizeTable}, rowManager} = this.tabulator
+    const height = this.el.clientHeight
+    // Drawing the rows again would take the focus from an input in their content.
+    rowManager.adjustTableSize(true)
+    // Tabulator and `after_resize` would do so for a height they do not know yet.
+    const borders = element.offsetHeight - element.clientHeight
+    resizeTable.tableHeight = Math.floor(parseFloat(getComputedStyle(element).height) - borders)
+    if (this._last_after_resize_el_height !== null) {
+      this._last_after_resize_el_height += this.el.clientHeight - height
     }
-    this.invalidate_layout()
   }
 
   _expand_render(cell: any): string {

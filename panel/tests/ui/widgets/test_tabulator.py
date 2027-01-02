@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import re
 import typing as t
@@ -2526,6 +2527,97 @@ def test_tabulator_row_content_custom_component(page):
     page.locator('.tabulator-cell.pnx-expand').nth(1).click()
 
     expect(page.locator('.row-content')).to_have_text(['Row 1'])
+
+
+@pytest.mark.parametrize('embed_content', [False, True])
+def test_tabulator_row_content_expanded_again(page, embed_content):
+    widget = Tabulator(
+        pd.DataFrame({'a': range(3)}), embed_content=embed_content, row_content=lambda row: f'Row {row.a}'
+    )
+
+    serve_component(page, widget)
+
+    expand = page.locator('.tabulator-cell.pnx-expand').first
+    content = page.locator('.row-content .markdown')
+    for _ in range(2):
+        expand.click()
+        expect(content).to_be_visible()
+        expand.click()
+        expect(content).not_to_be_visible()
+
+
+def wait_for_content_height(page, height):
+    # The table must neither hide some of its rows nor leave a gap below them.
+    expect(page.locator('.row-content')).to_have_css('height', f'{height}px')
+    wait_until(lambda: page.locator('.tabulator-tableholder').evaluate(
+        "el => el.clientHeight === el.querySelector('.tabulator-table').offsetHeight"
+    ), page)
+
+
+@pytest.mark.parametrize('params', [
+    {}, {'embed_content': True}, {'pagination': 'remote', 'page_size': 3}, {'max_height': 600}
+], ids=['default', 'embed_content', 'remote', 'max_height'])
+def test_tabulator_fits_row_content(page, params):
+    content = HTML(height=100, margin=0)
+    widget = Tabulator(
+        pd.DataFrame({'a': range(4)}), row_content=lambda row: content if row.a == 0 else HTML(), **params
+    )
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    expand = page.locator('.tabulator-cell.pnx-expand').first
+    expand.click()
+    wait_for_content_height(page, 100)
+    for height in (300, 50):
+        content.height = height
+        wait_for_content_height(page, height)
+    expand.click()
+    wait_for_content_height(page, 0)
+    wait_until(lambda: widget.expanded == [], page)
+    widget.expanded = [0]
+    wait_for_content_height(page, 50)
+    widget.expanded = []
+    wait_for_content_height(page, 0)
+
+
+def test_tabulator_fits_row_content_which_loads_late(page):
+    async def row_content(row):
+        await asyncio.sleep(0.2)
+        return HTML(height=200, margin=0)
+
+    widget = Tabulator(pd.DataFrame({'a': range(3)}), row_content=row_content)
+
+    serve_component(page, widget)
+    wait_for_table(page)
+
+    page.locator('.tabulator-cell.pnx-expand').first.click()
+    wait_for_content_height(page, 200)
+
+
+def test_tabulator_row_content_keeps_focus_when_it_grows(page, panel_ui):
+    design = panel_ui.MaterialUIDesign
+
+    def text_area(row=None):
+        return panel_ui.TextAreaInput(auto_grow=True, max_rows=20, design=design)
+
+    widget = Tabulator(pd.DataFrame({'a': range(3)}), row_content=text_area, width=400, design=design)
+
+    # Loading a web font redraws the table, so use the font of the content right away
+    serve_component(page, Column(widget, text_area(), design=design))
+    expect(page.locator('textarea:visible')).to_have_count(1)
+    page.evaluate('() => document.fonts.ready.then(() => null)')
+    wait_for_table(page)
+
+    page.locator('.tabulator-cell.pnx-expand').first.click()
+    text = page.locator('.row-content textarea:visible')
+    height = text.bounding_box()['height']
+    wait_for_table(page)
+    text.press_sequentially('a\nb\nc\nd\ne', delay=50)
+
+    expect(text).to_have_value('a\nb\nc\nd\ne')
+    expect(text).to_be_focused()
+    assert text.bounding_box()['height'] > height
 
 
 def test_tabulator_groups(page, df_mixed):
