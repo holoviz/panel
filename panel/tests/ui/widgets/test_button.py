@@ -170,3 +170,50 @@ def test_widget_disabled_toggle(page):
 
     expect(dummy_btn).to_be_enabled()
     expect(textarea).to_be_enabled()
+
+
+def test_button_icon_clear_and_updates(page):
+    button = Button(label='Action', icon='star')
+    serve_component(page, button)
+
+    btn = page.locator('.bk-btn')
+    expect(btn.locator('.ti-star')).to_have_count(1)
+
+    button.icon_size = '24px'
+    expect(btn.locator('.ti-star')).to_have_css('font-size', '24px')
+
+    button.icon = None
+    expect(btn.locator('.ti-star')).to_have_count(0)
+    expect(btn.locator('.bk-icon')).to_have_count(0)
+
+    button.icon = 'heart'
+    expect(btn.locator('.ti-heart')).to_have_count(1)
+
+    button.icon = ''
+    expect(btn.locator('.ti-heart')).to_have_count(0)
+
+
+def test_button_icon_set_and_clear_without_waiting(page):
+    from panel.io import hold
+
+    button = Button(label='Action')
+    trigger = Button(label='Flash icon')
+
+    def flash(_):
+        with hold(policy='collect'):
+            button.icon = 'star'
+            button.icon = None
+        button.label = 'Done'
+
+    trigger.on_click(flash)
+    serve_component(page, Column(button, trigger))
+
+    btn = page.locator('.bk-btn', has_text='Action')
+    expect(btn).to_be_visible()
+    expect(btn.locator('.bk-icon')).to_have_count(0)
+
+    page.get_by_role('button', name='Flash icon').click()
+    done_btn = page.locator('.bk-btn', has_text='Done')
+    expect(done_btn).to_be_visible()
+    expect(done_btn.locator('.ti-star')).to_have_count(0)
+    expect(done_btn.locator('.bk-icon')).to_have_count(0)

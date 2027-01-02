@@ -2,6 +2,7 @@
 CLI-level tests for `panel migrate`.
 """
 import argparse
+import io
 import pathlib
 import subprocess
 import sys
@@ -37,6 +38,34 @@ def test_migrate_fix_rewrites_file_in_place(py_file):
     content = pathlib.Path(py_file.name).read_text()
     assert "pn.ui.Button(label='Click me')" in content
     assert content.count('import panel as pn') == 1
+
+
+@pytest.mark.parametrize('eol', [b'\n', b'\r\n'], ids=['lf', 'crlf'])
+def test_migrate_fix_keeps_line_endings(tmp_path, eol):
+    app = tmp_path / 'app.py'
+    app.write_bytes(eol.join([b'import panel as pn', b"pn.widgets.Button(name='Go')", b'']))
+
+    ret = _invoke([str(app)], fix=True)
+    assert ret == 0
+
+    assert app.read_bytes() == eol.join([b'import panel as pn', b"pn.ui.Button(label='Go')", b''])
+
+
+@pytest.mark.parametrize('linesep', ['\n', '\r\n'], ids=['posix', 'windows'])
+def test_migrate_diff_keeps_crlf_line_endings(tmp_path, monkeypatch, linesep):
+    app = tmp_path / 'app.py'
+    app.write_bytes(b"import panel as pn\r\npn.widgets.Button(name='Go')\r\n")
+    buffer = io.BytesIO()
+    stdout = io.TextIOWrapper(buffer, encoding='utf-8', newline=linesep)
+    monkeypatch.setattr('os.linesep', linesep)
+    monkeypatch.setattr('sys.stdout', stdout)
+
+    _invoke([str(app)], diff=True)
+    stdout.flush()
+
+    out = buffer.getvalue()
+    assert b"+pn.ui.Button(label='Go')\r\n" in out
+    assert b'\r\r\n' not in out
 
 
 def test_migrate_dry_run_by_default(py_file, capsys):

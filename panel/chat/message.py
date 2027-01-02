@@ -348,6 +348,8 @@ class ChatMessage(Pane):
             sizing_mode=None
         )
         self.param.watch(self._update_object_pane, "object")
+        self.param.watch(self._update_chat_copy_icon, "show_copy_icon")
+        self.param.watch(self._update_edit_widgets, "show_edit_icon")
         self.param.watch(self._update_reaction_icons, "reaction_icons")
         self.edit_icon.param.watch(self._toggle_edit, "value")
         self._edit_area.param.watch(self._submit_edit, "enter_pressed")
@@ -657,7 +659,7 @@ class ChatMessage(Pane):
                 DEFAULT_AVATARS,
             )
 
-    def _update_chat_copy_icon(self):
+    def _update_chat_copy_icon(self, event=None):
         object_panel = self._object_panel
         if isinstance(object_panel, HTMLBasePane):
             object_panel = object_panel.object
@@ -670,8 +672,11 @@ class ChatMessage(Pane):
             self.chat_copy_icon.value = ""
             self.chat_copy_icon.visible = False
 
-    def _update_edit_widgets(self):
-        self.edit_icon.visible = self._editable_text() is not None and self.show_edit_icon
+    def _update_edit_widgets(self, event=None):
+        editable = self._editable_text() is not None and self.show_edit_icon
+        self.edit_icon.visible = editable
+        if not editable and self.edit_icon.value:
+            self.edit_icon.value = False
 
     def _toggle_edit(self, event):
         if event.new:

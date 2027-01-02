@@ -45,7 +45,8 @@ function activateControl(event) {
   if (button && event.detail === 0) button.dispatchEvent(new PointerEvent("pointerup"))
 }
 
-export function render({model, el, view}) {
+export function render({model, host, view}) {
+  const {content_el: el, host_el} = host
   const content = document.createElement("div")
   content.className = "bk-root"
   Object.assign(content.style, {
@@ -72,13 +73,13 @@ export function render({model, el, view}) {
   function saveSize() {
     if (panel.parentElement === el) {
       // Embedded roots can also have an auto-sized containing block.
-      const parent = view.parent?.model
+      const parent = host.parent?.layout
       const mode = parent?.sizing_mode ?? ""
       const rect = panel.getBoundingClientRect()
       for (const axis of ["width", "height"]) {
         const fixed = parent?.[axis] != null || mode.endsWith(axis) || mode.endsWith("both")
         const size = fixed ? 0 : Math.ceil(rect[axis])
-        view.el.style.setProperty(`--float-${axis}`, `${size}px`)
+        host_el.style.setProperty(`--float-${axis}`, `${size}px`)
       }
     }
     panel.saveCurrentDimensions()
@@ -86,11 +87,12 @@ export function render({model, el, view}) {
   }
 
   function mount() {
-    const children = model.get_child("objects")
+    const children = host.render_children("objects")
+    const handles = host.children("objects")
     const wrappers = children.map((child, i) => {
       if (child.parentElement?.parentElement === content) return child.parentElement
       const item = document.createElement("div")
-      if (["stretch_both", "stretch_height", "scale_both", "scale_height"].includes(model.objects[i].sizing_mode)) {
+      if (["stretch_both", "stretch_height", "scale_both", "scale_height"].includes(handles[i].layout.sizing_mode)) {
         item.style.flex = "1 1 auto"
         item.style.minHeight = "0"
       }
@@ -124,7 +126,7 @@ export function render({model, el, view}) {
 
   function sync() {
     if (this !== panel) return
-    view.el.toggleAttribute("data-minimized", this.status === "minimized")
+    host_el.toggleAttribute("data-minimized", this.status === "minimized")
     // Keep jsPanel's margins without freezing the container size in pixels.
     if (this.status === "maximized") {
       const [top, right, bottom, left] = jsPanel.pOcontainment(this.options.maximizedMargin)
@@ -150,7 +152,7 @@ export function render({model, el, view}) {
       contentSize: contentSize(), ...config, onstatuschange: sync, onclosed: sync,
       onbeforemaximize() {
         // jsPanel measures its container before firing onstatuschange.
-        view.el.removeAttribute("data-minimized")
+        host_el.removeAttribute("data-minimized")
         return true
       },
       onminimized() {
@@ -179,9 +181,9 @@ export function render({model, el, view}) {
     if (!panel) return
     observer.unobserve(panel)
     window.removeEventListener("resize", layout)
-    view.el.removeAttribute("data-minimized")
-    view.el.style.removeProperty("--float-width")
-    view.el.style.removeProperty("--float-height")
+    host_el.removeAttribute("data-minimized")
+    host_el.style.removeProperty("--float-width")
+    host_el.style.removeProperty("--float-height")
     panel.controlbar.removeEventListener("click", activateControl)
     panel.removeEventListener("pointerdown", markMoved, true)
     panel.options.onstatuschange = panel.options.onclosed = null

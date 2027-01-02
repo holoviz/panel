@@ -2,9 +2,10 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from bokeh.plotting import figure
 from playwright.sync_api import expect
 
-from panel.layout.base import _SCROLL_MAPPING, Column
+from panel.layout.base import _SCROLL_MAPPING, Column, Row
 from panel.layout.spacer import Spacer
 from panel.pane.markup import Markdown
 from panel.tests.util import serve_component, wait_until
@@ -27,6 +28,22 @@ def test_column_scroll(page):
     assert bbox['width'] in (200, 215) # Ignore if browser hides empty scrollbar
     assert bbox['height'] == 420
     expect(col_el).to_have_class('bk-panel-models-layout-Column scrollable-vertical')
+
+
+def test_column_scroll_stretch_height_does_not_overflow_parent(page):
+    col = Column(
+        *(Spacer(width=200, height=200) for _ in range(20)),
+        scroll=True, sizing_mode='stretch_height'
+    )
+    serve_component(page, Row(col, sizing_mode='stretch_both'))
+
+    col_el = page.locator(".bk-panel-models-layout-Column")
+    expect(col_el).to_have_css('overflow-y', 'auto')
+
+    viewport = page.viewport_size['height']
+    wait_until(lambda: 0 < col_el.evaluate('el => el.clientHeight') <= viewport, page)
+    assert col_el.evaluate('el => el.scrollHeight') == 4000
+    assert page.evaluate('document.scrollingElement.scrollHeight') <= viewport
 
 
 @pytest.mark.parametrize('scroll', _SCROLL_MAPPING.keys())
@@ -325,6 +342,35 @@ def test_column_reordering(page):
     expect(items).to_have_count(3)
     for i in range(3):
         expect(items.nth(i)).to_have_text(str(i))
+
+@pytest.mark.parametrize('scroll', [False, True], ids=['page', 'column'])
+def test_column_replace_child_keeps_scroll_position(page, scroll):
+    def plot():
+        p = figure(width=300, height=300)
+        p.line([1, 2, 3], [1, 2, 3])
+        return p
+
+    col = Column(plot())
+    kwargs = dict(height=500, scroll=True) if scroll else {}
+    serve_component(page, Column(Spacer(height=2000, width=300), col, **kwargs))
+
+    expect(page.locator('.bk-Figure')).to_have_count(1)
+    scroller = (
+        page.locator('.scrollable-vertical, .scrollable').first if scroll
+        else page.locator('html')
+    )
+    scroller.evaluate('(el) => { el.scrollTop = el.scrollHeight }')
+    before = scroller.evaluate('(el) => [el.scrollTop, el.scrollHeight]')
+    assert before[0] > 300
+
+    page.locator('.bk-Figure').evaluate('(el) => { el.id = "old" }')
+    col[0] = plot()
+
+    expect(page.locator('#old')).to_have_count(0)
+    expect(page.locator('.bk-Figure')).to_have_count(1)
+    wait_until(
+        lambda: scroller.evaluate('(el) => [el.scrollTop, el.scrollHeight]') == before, page
+    )
 
 def test_column_dynamic_updates(page):
     objects = [Markdown(str(i)) for i in range(5)]

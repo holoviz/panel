@@ -675,7 +675,8 @@ class BasicTemplate(BaseTemplate):
 
     title = param.String(default="Panel Application", doc="""
         A title to show in the header. Also added to the document head
-        meta settings and as the browser tab title.""")
+        meta settings and as the browser tab title. To only set the
+        browser tab title use `title=''` and `.servable(title='...')`.""")
 
     site = param.String(default="", doc="""
         Name of the site. Will be shown in the header and link to the
@@ -795,7 +796,8 @@ class BasicTemplate(BaseTemplate):
         self, doc: Document | None = None, comm: Comm | None = None,
         title: str | None=None, notebook: bool = False, location: bool | Location = True
     ) -> Document:
-        title = self.title if self.title != self.param.title.default else title
+        if self.title and self.title != self.param.title.default:
+            title = self.title
         if self.busy_indicator:
             state.sync_busy(self.busy_indicator)
         document = super()._init_doc(doc, comm, title, notebook, location)

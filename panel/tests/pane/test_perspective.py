@@ -488,10 +488,11 @@ def test_perspective_stylesheets(document):
 
 
 def test_perspective_model_aliases(document):
-    pane = Perspective({'A': [1]})
+    pane = Perspective({'A': [1, 2]}, selection=[1])
     model = pane.get_root(document)
     assert isinstance(model, ReactiveESM)
     assert model.source is model.data.source
+    assert model.source.selected.indices == [1]
     assert model.schema == {'A': 'integer'}
     pane.object = {'B': ['one']}
     assert model.schema == {'B': 'string'}

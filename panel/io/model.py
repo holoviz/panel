@@ -34,6 +34,10 @@ if t.TYPE_CHECKING:
 # Private API
 #---------------------------------------------------------------------
 
+def _themed_values(self: Model) -> dict[str, t.Any] | None:
+    # Bokeh otherwise calls __getattr__ on every unthemed default read.
+    return self.__dict__.get('__themed_values__')
+
 class comparable_array(np.ndarray):
     """
     Array subclass that allows comparisons.

@@ -7,6 +7,8 @@ pytest.importorskip("playwright")
 
 from contextlib import contextmanager
 
+from bokeh.document import Document
+from bokeh.models import Div
 from playwright.sync_api import expect
 
 from panel.io import document as pdoc
@@ -15,6 +17,7 @@ from panel.io.document import (
 )
 from panel.io.state import state
 from panel.layout import Column
+from panel.models.comm_manager import CommManager
 from panel.pane import Markdown
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import Button
@@ -54,6 +57,26 @@ def run_on_loop(callback):
     def schedule():
         state.add_periodic_callback(callback, period=50, count=1)
     state.onload(schedule)
+
+
+def test_notebook_patch_before_root_view_mounts(page):
+    serve_component(page, Markdown('Ready'))
+    doc = Document()
+    root = Div(text='Initial')
+    doc.add_root(root)
+    doc.add_root(CommManager(plot_id=root.id, comm_id=None, client_comm_id=None))
+    text = page.evaluate("""json => {
+      const {Document} = Bokeh.require('document')
+      const doc = Document.from_json(json)
+      const [root, manager] = doc.roots()
+      manager.ns = {plot_index: {}}
+      const change = {kind: 'ModelChanged', model: root.ref(), attr: 'text', new: 'Updated'}
+      for (const data of [{msgid: '1', msgtype: 'PATCH-DOC'}, {}, {events: [change]}]) {
+        manager.msg_handler({metadata: {}, content: {data: JSON.stringify(data)}})
+      }
+      return root.text
+    }""", doc.to_json(deferred=False))
+    assert text == 'Updated'
 
 
 def test_unlocked_writes_events_immediately_on_loop_thread(page):

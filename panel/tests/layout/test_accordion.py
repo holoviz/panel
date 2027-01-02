@@ -107,6 +107,16 @@ def test_accordion_cleanup_panels(document, comm, accordion):
     assert model.ref['id'] not in card2._models
 
 
+def test_accordion_index():
+    p1, p2 = pn.panel('A'), pn.panel('B')
+    accordion = Accordion(('Card1', p1), ('Card2', p2))
+
+    assert accordion.index(p1) == 0
+    assert accordion.index(p2) == 1
+    with pytest.raises(ValueError):
+        accordion.index(pn.panel('C'))
+
+
 def test_accordion_setitem__panels_udated(document, comm, accordion):
     accordion.get_root(document, comm=comm)
     accordion[:] = [('Card1', '1'), ('Card2', '2'), ('Card3', '3')]

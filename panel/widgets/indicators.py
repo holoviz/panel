@@ -25,6 +25,7 @@ import typing as t
 
 from html import escape
 from math import pi
+from string import Formatter
 
 import numpy as np
 import param
@@ -60,6 +61,19 @@ except ImportError:
 RED   = "#d9534f"
 GREEN = "#5cb85c"
 BLUE  = "#428bca"
+
+
+class _NaNFormatter(Formatter):
+    """
+    Replaces nan in the formatted value but not in the text around it.
+    """
+
+    def __init__(self, nan_format: str):
+        self._nan_format = nan_format
+
+    def format_field(self, value: t.Any, format_spec: str) -> str:
+        return super().format_field(value, format_spec).replace('nan', self._nan_format)
+
 
 class Indicator(Widget):
     """
@@ -187,9 +201,10 @@ class BooleanStatus(BooleanIndicator):
         msg = super()._process_param_change(params)
         value = msg.pop('value', None)
         color = msg.pop('color', None)
-        if value is None and not color:
+        if value is None and not color and 'css_classes' not in msg:
             return msg
-        msg['css_classes'] = ['dot-filled', self.color] if self.value else ['dot']
+        classes = ['dot-filled', self.color] if self.value else ['dot']
+        msg['css_classes'] = classes + list(msg.get('css_classes', self.css_classes))
         return msg
 
 
@@ -235,9 +250,14 @@ class LoadingSpinner(BooleanIndicator):
 
     _stylesheets: t.ClassVar[list[str]] = [f'{CDN_DIST}css/loadingspinner.css']
 
+    _stylesheet_params: t.ClassVar[tuple[str, ...]] = ('stylesheets', 'size', 'height')
+
     _widget_type: t.ClassVar[type[Model]] = HTML
 
     def _process_param_change(self, params: dict[str, t.Any]) -> dict[str, t.Any]:
+        if 'size' in params or 'height' in params:
+            params = dict(params)
+            params.setdefault('stylesheets', list(self.stylesheets))
         msg = super()._process_param_change(params)
         if 'text' in msg:
             text = msg.pop('text')
@@ -257,10 +277,11 @@ class LoadingSpinner(BooleanIndicator):
                 msg.get('stylesheets', [])
             )
             msg['min_width'] = msg['min_height'] = size
-        if value is None and not (color or bgcolor):
+        if value is None and not (color or bgcolor or 'css_classes' in msg):
             return msg
         color_cls = f'{self.color}-{self.bgcolor}'
-        msg['css_classes'] = ['loader', 'spin', color_cls] if self.value else ['loader', self.bgcolor]
+        classes = ['loader', 'spin', color_cls] if self.value else ['loader', self.bgcolor]
+        msg['css_classes'] = classes + list(msg.get('css_classes', self.css_classes))
         return msg
 
 
@@ -412,7 +433,7 @@ class Number(ValueIndicator):
                 color = clr
         if value is None:
             value = float('nan')
-        value = format.format(value=value).replace('nan', nan_format)
+        value = _NaNFormatter(nan_format).format(format, value=value)
         text = f'<div style="font-size: {font_size}; color: {color}">{value}</div>'
         if self.label:
             title_font_size = props.pop('title_size', self.title_size)
@@ -550,7 +571,7 @@ class Dial(ValueIndicator):
         'tick_size', 'title_size', 'value_size', 'colors',
         'default_color', 'unfilled_color', 'height',
         'width', 'max_width', 'max_height', 'nan_format',
-        'needle_color', 'label_color'
+        'needle_color', 'label_color', 'label'
     ]
 
     _data_params: t.ClassVar[list[str]] = _manual_params
@@ -714,7 +735,7 @@ class Dial(ValueIndicator):
             'hub_radius': np.array([max(0.05, needle_base*0.7)])
         }
 
-        value = self.format.format(value=value).replace('nan', self.nan_format)
+        value = _NaNFormatter(self.nan_format).format(self.format, value=value)
         min_value = self.format.format(value=vmin)
         max_value = self.format.format(value=vmax)
         (tminx, tminy, tmin_align), (tmaxx, tmaxy, tmax_align) = self._tick_anchors(start, end)
@@ -747,11 +768,7 @@ class Dial(ValueIndicator):
         model.xaxis.visible = False
         model.yaxis.visible = False
         model.grid.visible = False
-        if self.background in (None, "transparent"):
-            model.background_fill_alpha = 0
-        else:
-            model.background_fill_alpha = 1
-            model.background_fill_color = self.background
+        self._update_background(model)
 
         annulus, needle, threshold, text = self._get_data(properties)
 
@@ -798,6 +815,14 @@ class Dial(ValueIndicator):
         self._models[root.ref['id']] = (model, parent)
         return model
 
+    def _update_background(self, model):
+        if self.background in (None, "transparent"):
+            model.background_fill_alpha = 0
+            del model.background_fill_color
+        else:
+            model.background_fill_alpha = 1
+            model.background_fill_color = self.background
+
     def _manual_update(self, events, model, doc, root, parent, comm):
         update_data = False
         for event in events:
@@ -808,7 +833,9 @@ class Dial(ValueIndicator):
                     max_width=self.max_width, max_height=self.max_height
                 )
                 update_data = True
-            if event.name in self._data_params:
+            if event.name == 'background':
+                self._update_background(model)
+            elif event.name in self._data_params:
                 update_data = True
             if event.name == 'needle_color':
                 needle_r = model.select_one({'name': 'needle_renderer'})
@@ -889,20 +916,21 @@ class LinearGauge(ValueIndicator):
 
     _manual_params = [
         'value', 'bounds', 'format', 'title_size', 'value_size',
-        'horizontal', 'height', 'colors', 'tick_size',
-        'unfilled_color', 'width', 'nan_format', 'needle_color'
+        'horizontal', 'height', 'colors', 'tick_size', 'default_color',
+        'unfilled_color', 'width', 'nan_format', 'needle_color', 'label',
+        'show_boundaries'
     ]
 
     _data_params = [
-        'value', 'bounds', 'format', 'nan_format', 'needle_color',
-        'colors'
+        'value', 'bounds', 'format', 'nan_format',
+        'colors', 'default_color', 'unfilled_color', 'show_boundaries'
     ]
 
     _rerender_params = ['horizontal']
 
     _rename: t.ClassVar[Mapping[str, str | None]] = {
         'background': 'background_fill_color',
-        'label': 'name',
+        'label': None,
         'show_boundaries': None,
         'default_color': None
     }
@@ -991,7 +1019,7 @@ class LinearGauge(ValueIndicator):
             colors.append(color)
             values.append(val)
             prev = val
-        formatted = self.format.format(value=value).replace('nan', self.nan_format)
+        formatted = _NaNFormatter(self.nan_format).format(self.format, value=value)
         return (
             {'y0': values[:-1], 'y1': values[1:], 'color': colors},
             {'y': [value], 'text': [formatted]}
@@ -1024,8 +1052,9 @@ class LinearGauge(ValueIndicator):
         return model
 
     def _update_name(self, model):
-        model.xaxis.axis_label = self.name
-        model.yaxis.axis_label = self.name
+        model.name = self.label
+        model.xaxis.axis_label = self.label
+        model.yaxis.axis_label = self.label
 
     def _update_title_size(self, model):
         title_size = self.title_size or f'{self.width/6}px'
@@ -1036,6 +1065,13 @@ class LinearGauge(ValueIndicator):
         tick_size = self.tick_size or f'{self.width/9}px'
         model.xaxis.major_label_text_font_size = tick_size
         model.yaxis.major_label_text_font_size = tick_size
+
+    def _update_value_size(self, model):
+        value_size = self.value_size or f'{self.width/8}px'
+        renderer = model.select_one({'name': 'value_renderer'})
+        for glyph in (renderer.glyph, renderer.nonselection_glyph, renderer.muted_glyph):
+            if glyph is not None:
+                glyph.text_font_size = value_size
 
     def _update_renderers(self, model):
         model.renderers = []
@@ -1071,7 +1107,7 @@ class LinearGauge(ValueIndicator):
         value_size = self.value_size or f'{self.width/8}px'
         model.text(
             text='text', source=needle_source, text_font_size=value_size,
-            text_color=_theme_text_color(), **text_params
+            text_color=_theme_text_color(), name='value_renderer', **text_params
         )
 
     def _update_bounds(self, model):
@@ -1116,24 +1152,28 @@ class LinearGauge(ValueIndicator):
                 self._update_axes(model)
                 self._update_renderers(model)
             elif event.name in self._data_params:
-                if event.name == 'colors' and self.show_boundaries:
+                if (event.name == 'colors' and self.show_boundaries) or event.name == 'show_boundaries':
                     self._update_axes(model)
                 update_data = True
             elif event.name == 'needle_color':
-                needle_r = model.select(name='needle_renderer')
-                needle_r.glyph.line_color = self._needle_color
-                needle_r.glyph.fill_color = self._needle_color
+                needle_r = model.select_one({'name': 'needle_renderer'})
+                for glyph in (needle_r.glyph, needle_r.nonselection_glyph, needle_r.muted_glyph):
+                    if glyph is not None:
+                        glyph.line_color = self._needle_color
+                        glyph.fill_color = self._needle_color
             elif event.name == 'horizontal':
                 self._update_bounds(model)
                 self._update_figure(model)
                 self._update_axes(model)
                 self._update_renderers(model)
-            elif event.name == 'name':
+            elif event.name == 'label':
                 self._update_name(model)
             elif event.name == 'tick_size':
                 self._update_tick_size(model)
             elif event.name == 'title_size':
                 self._update_title_size(model)
+            elif event.name == 'value_size':
+                self._update_value_size(model)
         if not update_data:
             return
         properties = self._get_properties(model.document)
@@ -1220,9 +1260,9 @@ class Trend(SyncableData, Indicator):
         processed = ColumnDataSource.from_df(self.data)
         if (
             self.plot_x in getattr(self.data, 'columns', []) and
-            np.issubdtype(self.data[self.plot_x].dtype, np.datetime64)
+            (x := np.asarray(processed[self.plot_x])).dtype.kind == 'M'
         ):
-            x_ns = self.data[self.plot_x].astype(np.int64).to_numpy()
+            x_ns = x.astype(np.int64)
             diffs = np.diff(x_ns)
             positive_diffs = diffs[diffs > 0]
             min_diff = positive_diffs.min() if len(positive_diffs) else 1
@@ -1236,6 +1276,7 @@ class Trend(SyncableData, Indicator):
         props = super()._init_params()
         self._processed, self._data = self._get_data()
         props['source'] = ColumnDataSource(data=self._data)
+        props['source'].selected.indices = self.selection
         return props
 
     @param.depends('plot_y', watch=True)
@@ -1278,7 +1319,12 @@ class Trend(SyncableData, Indicator):
         if 'value_change' in props and props['value_change'] == 'auto':
             if len(ys) > 1:
                 y1, y2 = self._data.get(self.plot_y)[-2:]
-                props['value_change'] = 0 if y1 == 0 else (y2/y1 - 1)
+                if y1 == 0:
+                    props['value_change'] = 0
+                elif y1 < 0:
+                    props['value_change'] = 1 - y2/y1
+                else:
+                    props['value_change'] = y2/y1 - 1
             else:
                 props['value_change'] = 0
         return props

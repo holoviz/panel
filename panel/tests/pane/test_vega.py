@@ -277,6 +277,13 @@ def test_vega_pane(document, comm, example):
     assert pane._models == {}
 
 
+@pytest.mark.parametrize('schema', [{}, {'$schema': 'https://example.com/other.json'}])
+def test_vega_pane_dict_without_vega_schema_error(schema):
+    spec = {k: v for k, v in vega_example.items() if k != '$schema'}
+    with pytest.raises(ValueError, match=r"'\$schema'.*vega-lite"):
+        Vega(dict(spec, **schema))
+
+
 def test_vega_geometry_data(document, comm):
     pane = pn.panel(gdf_example)
 
@@ -300,6 +307,19 @@ def test_vega_pane_inline(document, comm):
 
     pane._cleanup(model)
     assert pane._models == {}
+
+
+def test_vega_replaces_named_column_source_with_inline_data(document, comm):
+    spec = deepcopy(vega_inline_example)
+    name = spec['data']['name']
+    pane = Vega(dict(spec, datasets={name: [{'value': 1}]}))
+    model = pane.get_root(document, comm=comm)
+    assert name in model.data_sources
+
+    pane.object = spec
+
+    assert model.data_sources == {}
+    assert model.data['datasets'] == spec['datasets']
 
 
 def test_vega_lite_4_selection_spec(document, comm):

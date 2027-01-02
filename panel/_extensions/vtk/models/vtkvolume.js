@@ -169,7 +169,7 @@ class VTKVolumeView extends VTKBaseView {
       this._vtk_renwin.getRenderWindow(), this.volume, true, this.model.shadow, this.model.colormap ?? undefined,
     )
     this._controllerWidget.setContainer(this.root)
-    adoptInjectedStyles(this.root, "VolumeController-module")
+    adoptInjectedStyles(this.host.style_root, "VolumeController-module")
     this._controllerWidget.setExpanded(this.model.controller_expanded)
     this._connect_js_controls()
     interactor.setEnableRender(true)
