@@ -17,6 +17,9 @@ from bokeh.document import Document
 from bokeh.io.doc import patch_curdoc
 from bokeh.models import Div, ImportedStyleSheet, InlineStyleSheet
 
+import panel.reactive as reactive
+
+from panel.config import config
 from panel.depends import bind, depends
 from panel.io.document import _cleanup_doc
 from panel.io.loading import loading_css
@@ -219,6 +222,31 @@ def test_register_events_shared_callback_without_signature_check(document, monke
     assert events == [event]
 
 
+def test_link_properties_resolves_model_once_per_path(document, monkeypatch):
+    obj = Reactive()
+    child = Div()
+    parent = Div()
+    props = unittest.mock.Mock(wraps=Div.properties)
+    with monkeypatch.context() as m:
+        m.setattr(Div, 'properties', props)
+        m.setattr(Div, 'nested', child, raising=False)
+        obj._link_props(parent, ['text', 'visible', 'nested.text', 'nested.visible'], document, parent)
+
+    assert props.call_count == 2
+    for model, subpath in [(parent, None), (child, 'nested')]:
+        assert model._callbacks['text'] == model._callbacks['visible']
+        assert model._callbacks['text'][0].args[-1] == subpath
+
+
+def test_link_properties_without_callback_registry(document):
+    model = unittest.mock.Mock(spec=['on_change'])
+    Reactive()._link_props(model, ['text', 'visible'], document, Div())
+
+    text, visible = model.on_change.call_args_list
+    assert text.args[0] == 'text'
+    assert visible.args == ('visible', text.args[1])
+
+
 def test_link_properties_unknown_property(document):
     obj = Reactive()
     div = Div()
@@ -242,6 +270,50 @@ def test_synced_params_cached_until_parameter_added():
     ReactiveSynced.param.add_parameter('b', param.Number(default=2))
     assert 'b' in obj._synced_params
     assert 'b' in obj._linkable_params
+
+
+def test_param_mapping_reuses_class_plan_across_instances():
+    hashes = []
+
+    class Name(str):
+        def __hash__(self):
+            hashes.append(self)
+            return super().__hash__()
+
+    class Identity(Reactive):
+        _rename = {Name('unused'): 'unused', 'hidden': None}
+
+    first, second = Identity(), Identity()
+    params = {'value': 2, 'hidden': True}
+    assert first._process_param_change(params) == {'value': 2}
+    hashes.clear()
+    assert second._process_param_change(params) == {'value': 2}
+    assert not hashes
+
+    second._property_mapping = {'value': None, 'hidden': 'visible'}
+    assert second._process_param_change(params) == {'visible': True}
+    second._property_mapping['value'] = 'count'
+    assert second._process_param_change(params) == {'count': 2, 'visible': True}
+    assert first._process_param_change(params) == {'value': 2}
+
+
+def test_param_mapping_preserves_order_and_dynamic_inputs():
+    class Identity(Reactive):
+        _rename = {'hidden': None, 'width': 'width'}
+
+    class Renamed(Identity):
+        _rename = {'alias': 'width'}
+
+    params = {'alias': 3, 'hidden': True, 'width': 7, 'extra': []}
+    obj = Identity()
+    props = obj._process_param_change(params)
+    assert list(props) == ['alias', 'width', 'extra', 'min_width']
+    assert props['min_width'] == 7
+    assert params['hidden'] is True
+    obj._manual_params = ['width']
+    assert obj._process_param_change(params) == {'alias': 3, 'extra': []}
+    assert Renamed()._process_param_change(params)['width'] == 7
+    assert Renamed()._process_param_change(dict(reversed(params.items())))['width'] == 3
 
 
 def test_drop_default_properties():
@@ -1296,6 +1368,22 @@ def test_reactive_destroyed_stylesheet_dropped(document, comm):
     )
     # The Document must remain serializable
     document.to_json()
+
+
+def test_reactive_stylesheet_resolution_reuses_static_css(document, monkeypatch):
+    process = unittest.mock.Mock(wraps=reactive.process_raw_css)
+    monkeypatch.setattr(reactive, 'process_raw_css', process)
+    css = ':host { --test-plan: red; }'
+    with config.set(raw_css=[css]):
+        first = TextInput().get_root(document)
+        second = TextInput().get_root(document)
+        assert css in first.stylesheets and css in second.stylesheets
+        assert process.call_count == 1
+        config.raw_css.append(':host { --test-plan: blue; }')
+        third = TextInput().get_root(document)
+        assert config.raw_css[-1] in third.stylesheets
+        assert config.raw_css[-1] not in first.stylesheets
+
 
 def test_reactive_stylesheets_not_constructed_per_component(document, comm, monkeypatch):
     with set_curdoc(document):

@@ -129,6 +129,22 @@ def test_component_loading_stylesheet_uses_design(default_loading_config):
     assert '#ff0000' in properties['stylesheets'][0]
 
 
+def test_loading_css_resolved_once_per_render(document, monkeypatch, panel_ui):
+    colors = iter(['red', 'blue'])
+
+    def spinner():
+        return f':host {{ color: {next(colors)}; }}'
+
+    monkeypatch.setattr(LoadingDesign, 'loading_css', staticmethod(spinner))
+    widget = panel_ui.TextInput(design=LoadingDesign)
+    model = widget.get_root(document)
+    assert model.stylesheets[0].css == ':host { color: red; }'
+
+    widget.stylesheets = ['.custom {}']
+    assert model.stylesheets[0].css == ':host { color: blue; }'
+    assert model.stylesheets[-1] == '.custom {}'
+
+
 def test_jslink_loading_uses_design(default_loading_config):
     from panel.links import JSLinkCallbackGenerator
 
