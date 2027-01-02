@@ -340,6 +340,32 @@ button.accordion-header {
   height: var(--slider-size);
 }
 
+/* Align horizontal sliders vertically with input widgets */
+.bk-input-group:has(> .noUi-horizontal) {
+  --slider-control-height: calc(
+    var(--font-size) * 1.5 + 0.75rem + 2 * var(--bs-border-width, 1px)
+  );
+  display: flex;
+  flex-direction: column;
+  min-height: var(--slider-control-height);
+}
+
+.bk-input-group:has(> .bk-slider-title:not(:empty)):has(> .noUi-horizontal) {
+  min-height: calc(
+    var(--line-height-computed) + 10px + var(--slider-control-height)
+  );
+}
+
+.bk-input-group > .bk-slider-title:not(:empty),
+:host(.slider-label) {
+  padding: 5px 0;
+}
+
+.bk-input-group > .noUi-target.noUi-horizontal {
+  margin-top: auto;
+  margin-bottom: auto;
+}
+
 /* Help Icon */
 
 .bk-description > .bk-icon {

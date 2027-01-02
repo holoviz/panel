@@ -3,8 +3,9 @@
   border: 0;
   border-radius: 0;
   min-height: 0;
-  padding-left: 0;
-  padding-right: 0;
+  padding: 0;
+  font-size: var(--font-size);
+  line-height: var(--line-height);
   font-weight: bold;
   box-shadow: unset;
 }

@@ -4,8 +4,8 @@ pytestmark = pytest.mark.ui
 
 from panel.tests.util import serve_component, wait_until
 from panel.widgets import (
-    EditableFloatSlider, EditableIntSlider, EditableRangeSlider, FloatSlider,
-    IntRangeSlider, IntSlider,
+    DiscreteSlider, EditableFloatSlider, EditableIntSlider,
+    EditableRangeSlider, FloatSlider, IntRangeSlider, IntSlider,
 )
 
 
@@ -375,3 +375,74 @@ def test_editable_float_slider_default_format_keeps_small_step(page):
 
     text_input = _editable_text_input(page)
     wait_until(lambda: text_input.value == '0.000123', page)
+
+
+@pytest.mark.parametrize('design', ['native', 'fast', 'bootstrap'])
+def test_sliders_aligned_with_inputs(page, design):
+    import panel as pn
+
+    prev_design = pn.config.design
+    try:
+        def app():
+            pn.config.design = design
+            return pn.Row(
+                pn.widgets.Select(label='Select', options=['Biology', 'Chemistry'], width=180),
+                pn.widgets.FloatInput(label='Input', width=180),
+                FloatSlider(label='Float', start=0, end=3.141, step=0.01, value=1.57, width=180),
+                IntSlider(label='Int', start=0, end=10, value=5, width=180),
+                EditableFloatSlider(label='EFloat', start=0, end=3.141, step=0.01, value=1.57, width=180),
+                EditableIntSlider(label='EInt', start=0, end=10, value=5, width=180),
+                EditableRangeSlider(label='ERange', start=0, end=3.141, step=0.01, value=(0.5, 2.0), width=180),
+                DiscreteSlider(label='Discrete', options=['a', 'b', 'c'], value='b', width=180),
+            )
+
+        serve_component(page, app)
+
+        tracks = page.locator('.noUi-target')
+        wait_until(lambda: tracks.count() == 6, page)
+        select_box = page.locator('select.bk-input').bounding_box()
+        input_box = page.locator('.bk-Spinner:not(.slider-edit) input.bk-input').bounding_box()
+        select_mid = select_box['y'] + select_box['height'] / 2
+        input_mid = input_box['y'] + input_box['height'] / 2
+        assert abs(select_mid - input_mid) <= 1.0
+
+        for i in range(6):
+            box = tracks.nth(i).bounding_box()
+            track_mid = box['y'] + box['height'] / 2
+            assert abs(track_mid - select_mid) <= 1.0
+    finally:
+        pn.config.design = prev_design
+
+
+@pytest.mark.parametrize('design', ['native', 'fast', 'bootstrap'])
+def test_unlabeled_sliders_aligned_with_inputs(page, design):
+    import panel as pn
+
+    prev_design = pn.config.design
+    try:
+        def app():
+            pn.config.design = design
+            return pn.Row(
+                pn.widgets.Select(options=['Biology', 'Chemistry'], width=180),
+                pn.widgets.FloatInput(width=180),
+                FloatSlider(start=0, end=10, value=5, show_value=False, width=180),
+                IntSlider(start=0, end=10, value=5, show_value=False, width=180),
+                DiscreteSlider(options=['a', 'b', 'c'], value='b', show_value=False, width=180),
+            )
+
+        serve_component(page, app)
+
+        tracks = page.locator('.noUi-target')
+        wait_until(lambda: tracks.count() == 3, page)
+        select_box = page.locator('select.bk-input').bounding_box()
+        input_box = page.locator('.bk-Spinner:not(.slider-edit) input.bk-input').bounding_box()
+        select_mid = select_box['y'] + select_box['height'] / 2
+        input_mid = input_box['y'] + input_box['height'] / 2
+        assert abs(select_mid - input_mid) <= 1.0
+
+        for i in range(3):
+            box = tracks.nth(i).bounding_box()
+            track_mid = box['y'] + box['height'] / 2
+            assert abs(track_mid - select_mid) <= 1.0
+    finally:
+        pn.config.design = prev_design

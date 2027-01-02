@@ -1357,3 +1357,20 @@ def test_editable_float_slider_explicit_input_format():
     slider = EditableFloatSlider(start=0, end=1, format='1[.]000')
 
     assert slider._value_edit.format == '1[.]000'
+
+
+def test_composite_sliders_label_class_and_margin():
+    for widget in (
+        EditableFloatSlider(start=0, end=1),
+        EditableIntSlider(start=0, end=10),
+        EditableRangeSlider(start=0, end=1),
+    ):
+        assert widget._slider.margin == 0
+        assert 'slider-label' in widget._composite[0].css_classes
+
+    discrete = DiscreteSlider(options=['a', 'b', 'c'], value='b', css_classes=['custom'])
+    assert discrete._text.css_classes == ['slider-label', 'custom']
+    assert discrete._slider.margin == (0, 10, 5, 10)
+
+    discrete_hidden = DiscreteSlider(options=['a', 'b', 'c'], value='b', show_value=False)
+    assert discrete_hidden._slider.margin == (5, 10, 5, 10)

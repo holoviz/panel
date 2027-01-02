@@ -514,10 +514,11 @@ class DiscreteSlider(CompositeWidget, _SliderBase):
         else:
             t = r = b = l = margin
         text_margin = (t, 0, 0, l)
-        slider_margin = (0, r, b, l)
+        slider_margin = (0 if self.show_value else t, r, b, l)
         text_style = {k: v for k, v in style.items()
                       if k not in ('style', 'orientation')}
         text_style['visible'] = self.show_value and text_style['visible']
+        text_style['css_classes'] = ['slider-label', *text_style.get('css_classes', ())]
         self._text.param.update(margin=text_margin, **text_style)
         self._slider.param.update(margin=slider_margin, **style)
         if self.width:
@@ -926,7 +927,7 @@ class _EditableContinuousSlider(CompositeWidget):
         super().__init__(**params)
         self._label = StaticText(margin=0, align='end')
         self._slider = self._slider_widget(
-            value=self.value, margin=(0, 0, 5, 0), sizing_mode='stretch_width',
+            value=self.value, margin=0, sizing_mode='stretch_width',
             tags=['composite']
         )
         self._slider.param.watch(self._sync_value, 'value')
@@ -946,7 +947,7 @@ class _EditableContinuousSlider(CompositeWidget):
           slider.end = cb_obj.value
         """)
 
-        label = Row(self._label, self._value_edit)
+        label = Row(self._label, self._value_edit, css_classes=['slider-label'])
         self._composite.extend([label, self._slider])
         self._update_disabled()
         self._update_editable()
@@ -1185,7 +1186,7 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
         self._validate_init_bounds(params)
         super().__init__(**params)
         self._label = StaticText(margin=0, align='end')
-        self._slider = RangeSlider(margin=(0, 0, 5, 0), show_value=False)
+        self._slider = RangeSlider(margin=0, show_value=False)
         self._slider.param.watch(self._sync_value, 'value')
         self._slider.param.watch(self._sync_value, 'value_throttled')
         self._start_edit = FloatInput(
@@ -1203,7 +1204,8 @@ class EditableRangeSlider(CompositeWidget, _SliderBase):
 
         sep = StaticText(value='...', margin=(0, 5, 0, 5), align='end')
         edit = Row(self._label, self._start_edit, sep, self._end_edit,
-                   sizing_mode='stretch_width', margin=0)
+                   sizing_mode='stretch_width', margin=0,
+                   css_classes=['slider-label'])
         self._composite.extend([edit, self._slider])
         self._start_edit.jscallback(args={'slider': self._slider, 'end': self._end_edit}, value="""
         // start value always smaller than the end value
