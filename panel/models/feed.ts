@@ -126,6 +126,7 @@ export class FeedView extends ColumnView {
   override async update_children(): Promise<void> {
     let at_latest = this.at_latest
     let keep_position = true
+    const last_view = this.child_views.at(-1)
     const scroll_epoch = this._latest_scroll_epoch
     this._sync = false
     const update = this.build_child_views()
@@ -139,6 +140,9 @@ export class FeedView extends ColumnView {
         at_latest = (at_latest || scrolled) && this.at_latest
         // Entries that arrive late above the replacement were not scrolled past.
         keep_position = scrolled
+      } else if (last_view != null && this.child_views.slice(0, -1).includes(last_view)) {
+        // The end of the loaded children is not the latest if more load below it
+        at_latest = false
       }
       this._rebuild_children(created, keep_position)
     } finally {
@@ -156,6 +160,25 @@ export class FeedView extends ColumnView {
       // A rebuild can grow the children below a Feed at its latest one
       this.scroll_to_latest()
     }
+  }
+
+  override async scroll_to_index(index: number): Promise<void> {
+    const child = this.model.children[index]
+    this._latest_scroll_pending = false
+    await this._children_update
+    // Runs after the frame in which a rebuild restores the previous position
+    requestAnimationFrame(() => {
+      const view = this.child_views.find((view) => view.model === child)
+      if (view === undefined) {
+        console.warn(`Invalid scroll index: ${index}`)
+        return
+      }
+      const offset = view.el.getBoundingClientRect().top - this.el.getBoundingClientRect().top
+      const top = Math.round(this.el.scrollTop + offset)
+      this.el.scrollTo({top, behavior: "instant"})
+      // A scroll to the latest may still be queued and reads the position late
+      this.model.scroll_position = top
+    })
   }
 
   _scroll_to_latest_children(): void {
